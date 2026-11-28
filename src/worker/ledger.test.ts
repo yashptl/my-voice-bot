@@ -19,6 +19,7 @@ import {
   turnsPerIp,
   used,
   utcDay,
+  voiceOutage,
   voiceRestingToday,
   voiceSecondsPerIp,
   voiceUsedUp,
@@ -199,7 +200,7 @@ describe("ceiling and turnsPerIp", () => {
   it("use the default when the var is missing", () => {
     const log = vi.fn();
     expect(ceiling(env({}), "turns", log)).toBe(400);
-    expect(ceiling(env({}), "voice_seconds", log)).toBe(780);
+    expect(ceiling(env({}), "voice_seconds", log)).toBe(1800);
     expect(ceiling(env({}), "tts_chars", log)).toBe(60_000);
     expect(turnsPerIp(env({}), log)).toBe(60);
     expect(log).not.toHaveBeenCalled();
@@ -548,6 +549,17 @@ describe("voiceRestingToday", () => {
     const log = vi.fn();
     expect(await voiceRestingToday(envOf(brokenDb()), IP, log)).toBe(true);
     expect(log).toHaveBeenCalledWith("error", "ledger failed: D1 unavailable");
+  });
+
+  it("is true while the voice outage flag is set (Deepgram refused the key or credit), and not for the assistant's outage", async () => {
+    const db = sqliteD1();
+    await setOutage(db, "llm_auth", 1000);
+    expect(await voiceRestingToday(envOf(db), IP, vi.fn())).toBe(false);
+    await setOutage(db, "stt_auth", 1000, "voice_outage");
+    expect(await voiceRestingToday(envOf(db), IP, vi.fn())).toBe(true);
+    expect(await voiceOutage(envOf(db), vi.fn())).toBe(true);
+    expect(await voiceOutage(envOf(sqliteD1()), vi.fn())).toBe(false);
+    expect(await voiceOutage(envOf(brokenDb()), vi.fn())).toBe(true);
   });
 });
 

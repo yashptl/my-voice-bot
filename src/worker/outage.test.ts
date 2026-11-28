@@ -15,6 +15,7 @@ it("D1 down: the canary fails twice as 'ledger unavailable' and the owner is ema
     TURNSTILE_SECRET: "t",
     IP_HASH_KEY: "k",
     MINIMAX_API_KEY: "m",
+    DEEPGRAM_API_KEY: "d",
     ALERT_TO: "owner@example.test",
     ALERT_EMAIL: { send: async (m: { subject: string; text: string }) => void sent.push(m) },
     DB: {

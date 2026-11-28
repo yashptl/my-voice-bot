@@ -10,7 +10,6 @@ const KEY = "test-minimax-key-not-real";
 
 function env(over: Partial<Env> = {}): Env {
   return {
-    AI: {} as Ai,
     ASSETS: {} as Fetcher,
     CONVERSATION: {} as Env["CONVERSATION"],
     DB: {} as D1Database,
@@ -19,6 +18,7 @@ function env(over: Partial<Env> = {}): Env {
     LLM_PROFILE: "minimax-flash",
     TTS_VOICE: "English_FriendlyPerson",
     DAILY_TURNS: "400",
+    DEEPGRAM_API_KEY: "test-deepgram-key-not-real",
     ...over,
   };
 }
@@ -33,10 +33,19 @@ async function answer(question: string) {
 }
 
 describe("buildProviders", () => {
-  it("uses fakes for the LLM and TTS in demo mode without a key, and Flux always", () => {
+  it("uses fakes for the LLM and TTS in demo mode without a key, and Flux whenever DEEPGRAM_API_KEY is set", () => {
     const p = buildProviders(env({ ASSISTANT_DEMO: "1" }));
     expect([p.llm.id, p.tts.id, p.stt.id]).toEqual(["fake", "fake", "flux"]);
     expect(p.label).toBe("llm fake (demo replies), tts fake, stt flux");
+  });
+
+  it("without DEEPGRAM_API_KEY, builds a speech-to-text that refuses every open, and says so in the label", async () => {
+    const p = buildProviders(env({ MINIMAX_API_KEY: KEY, DEEPGRAM_API_KEY: "  " }));
+    expect(p.stt.id).toBe("none");
+    expect(p.label).toBe("llm minimax-flash (MiniMax-M3.1-Flash), tts minimax-speech, stt none");
+    const errors: string[] = [];
+    await p.stt.open({ keyterms: [], onEvent() {}, onError: (e) => void errors.push(e.message), onClose() {} });
+    expect(errors).toEqual(["DEEPGRAM_API_KEY is not set"]);
   });
 
   it("uses MiniMax for both when MINIMAX_API_KEY is set, with the LLM_PROFILE model", () => {

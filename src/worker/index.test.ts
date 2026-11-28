@@ -59,6 +59,8 @@ function setup(
     ipHashKey?: string | null;
     /** MINIMAX_API_KEY: a test value by default, null for none. */
     minimaxKey?: string | null;
+    /** DEEPGRAM_API_KEY: a test value by default, null for none. */
+    deepgramKey?: string | null;
     demo?: boolean;
     db?: D1Database;
     answer?: ServerEvent[];
@@ -77,13 +79,14 @@ function setup(
     LLM_PROFILE: "minimax-flash",
     TTS_VOICE: "English_FriendlyPerson",
     DAILY_TURNS: "400",
-    DAILY_VOICE_SECONDS: "780",
+    DAILY_VOICE_SECONDS: "1800",
     DAILY_TTS_CHARS: "60000",
     DAILY_TURNS_PER_IP: "60",
     DAILY_VOICE_SECONDS_PER_IP: "300",
     TURNSTILE_SECRET: o.secret === null ? undefined : (o.secret ?? TURNSTILE_TEST_SECRET),
     IP_HASH_KEY: o.ipHashKey === null ? undefined : (o.ipHashKey ?? "test-key"),
     MINIMAX_API_KEY: o.minimaxKey === null ? undefined : (o.minimaxKey ?? "test-minimax-key"),
+    DEEPGRAM_API_KEY: o.deepgramKey === null ? undefined : (o.deepgramKey ?? "test-deepgram-key"),
     ASSISTANT_DEMO: o.demo ? "1" : undefined,
     RL_SESSION: {
       async limit({ key }: { key: string }) {
@@ -178,6 +181,12 @@ describe("GET /assistant/voice", () => {
     expect(res.status).toBe(401);
     expect(h.keys).toEqual([]);
   });
+
+  it("answers 503 with mode text, reaching no Durable Object, while DEEPGRAM_API_KEY is missing", async () => {
+    const h = setup({ deepgramKey: null });
+    expect(await json(await call(voiceRequest(), h.env))).toEqual({ status: 503, body: { mode: "text" } });
+    expect(h.forwarded).toEqual([]);
+  });
 });
 
 describe("POST /assistant/session", () => {
@@ -263,7 +272,7 @@ describe("POST /assistant/session", () => {
 
   it("raises voice_resting when the day's shared voice is used up, and not when only this visitor's own is", async () => {
     const db = sqliteD1();
-    await spend(db, "voice_seconds", 780, 780, utcDay(Date.now()));
+    await spend(db, "voice_seconds", 1800, 1800, utcDay(Date.now()));
     const shared = setup({ db, alerts: true });
     fakeSiteverify({ success: true });
     expect((await json(await call(sessionRequest(), shared.env))).body).toMatchObject({ mode: "text" });
@@ -365,9 +374,24 @@ describe("POST /assistant/session", () => {
     expect((await json(await call(sessionRequest(), h.env))).body).toMatchObject({ mode: "text", resting: null });
   });
 
+  it("reports mode text without DEEPGRAM_API_KEY, so text keeps working, and raises nothing", async () => {
+    const h = setup({ deepgramKey: null, alerts: true });
+    fakeSiteverify({ success: true });
+    const res = await json(await call(sessionRequest(), h.env));
+    expect(res).toMatchObject({ status: 200, body: { mode: "text", resting: null } });
+    expect(h.sent).toEqual([]);
+  });
+
+  it("reports mode text while voice rests for a Deepgram refusal (the voice outage flag), and resting stays null", async () => {
+    const db = sqliteD1();
+    await setOutage(db, "stt_quota", Date.now(), "voice_outage");
+    fakeSiteverify({ success: true });
+    expect((await json(await call(sessionRequest(), setup({ db }).env))).body).toMatchObject({ mode: "text", resting: null });
+  });
+
   it("keeps mode text and off as they are", async () => {
     const db = sqliteD1();
-    await spend(db, "voice_seconds", 780, 780, utcDay(Date.now()));
+    await spend(db, "voice_seconds", 1800, 1800, utcDay(Date.now()));
     fakeSiteverify({ success: true });
     expect((await json(await call(sessionRequest(), setup({ db, mode: "text" }).env))).body.mode).toBe("text");
   });
@@ -423,7 +447,7 @@ describe("GET /assistant/health", () => {
         protocol: 2,
         mode: "voice",
         demo: false,
-        missing: { required: [], optional: ["ALERT_TO"] },
+        missing: { required: [], voice: [], optional: ["ALERT_TO"] },
         providers: "llm minimax-flash (MiniMax-M3.1-Flash), tts minimax-speech, stt flux",
       },
     });
@@ -435,9 +459,21 @@ describe("GET /assistant/health", () => {
     expect(res.status).toBe(503);
     expect(res.body).toMatchObject({
       ok: false,
-      missing: { required: ["TURNSTILE_SECRET", "IP_HASH_KEY", "MINIMAX_API_KEY"], optional: ["ALERT_TO"] },
+      missing: { required: ["TURNSTILE_SECRET", "IP_HASH_KEY", "MINIMAX_API_KEY"], voice: [], optional: ["ALERT_TO"] },
     });
     expect(JSON.stringify(res.body)).not.toContain("test-key");
+  });
+
+  it("is not ok with voice on and DEEPGRAM_API_KEY missing, naming it apart from the required names", async () => {
+    const res = await json(await health(setup({ deepgramKey: null }).env));
+    expect(res.status).toBe(503);
+    expect(res.body).toMatchObject({
+      ok: false,
+      mode: "voice",
+      missing: { required: [], voice: ["DEEPGRAM_API_KEY"] },
+      providers: "llm minimax-flash (MiniMax-M3.1-Flash), tts minimax-speech, stt none",
+    });
+    expect((await json(await health(setup({ deepgramKey: null, mode: "text" }).env))).body).toMatchObject({ ok: true, missing: { voice: [] } });
   });
 
   it("does not require MINIMAX_API_KEY in demo mode, and says it is demo", async () => {

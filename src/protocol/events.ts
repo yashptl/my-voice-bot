@@ -70,7 +70,7 @@ export type ServerEvent =
   | { type: "turn.interrupted"; turnId: string; lastHeardSentenceId: number | null; record: TurnRecord }
   /**
    * Diagnostics, nothing for the visitor to act on: the speech-to-text session behind this socket
-   * closed (Flux ends one after a few seconds without audio), or a new one opened for the next audio.
+   * closed (Deepgram ends one after about 60 s without audio), or a new one opened for the next audio.
    * `session` counts this socket's sessions from 1. `idleMs` is the time since this socket last sent
    * it audio (null when it never did).
    */

@@ -5,7 +5,7 @@ export type FakeStt = SttPort & {
   emit(e: SttEvent): void;
   /** Reports a provider failure to the open session. */
   fail(e: Error): void;
-  /** The provider closes the session (as Flux does after ~5 s without audio). */
+  /** The provider closes the session (as Flux does after some seconds without audio). */
   drop(): void;
   /** Every frame sent while a session was open, across sessions. */
   frames: ArrayBuffer[];

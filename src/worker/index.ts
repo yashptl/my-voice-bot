@@ -3,7 +3,7 @@ import { SessionRequestSchema, tokenFromAuthorization, type SessionResponse } fr
 import { PROTOCOL_VERSION } from "../protocol/version";
 import { raiseAlert, reportVoiceUsedUp } from "./alerts";
 import { mintToken, parseToken, tokenFromProtocols } from "./auth";
-import { demoMode, missingConfig } from "./config";
+import { demoMode, missingConfig, servedMode } from "./config";
 import { readJson } from "./conversation";
 import type { Env } from "./env";
 import { pruneGaps } from "./gap-log";
@@ -33,7 +33,8 @@ const rateLimited = () => json({ error: "rate_limited" }, 429, { "retry-after": 
  * everyone rather than skipping a check or serving scripted replies.
  * `resting` says why the assistant rests for this visitor (the day's shared turns used, this visitor's
  * own used, or the ledger unreadable, which fails closed), or null; the client shows the static card. `mode` is "text" instead of "voice" while
- * voice rests for the day (its audio or speech ceiling, or this visitor's own audio seconds), so the client starts in text.
+ * voice rests (its audio or speech ceiling for the day, this visitor's own audio seconds, or Deepgram refusing the key or
+ * credit) or is not configured (no DEEPGRAM_API_KEY), so the client starts in text.
  * Two alerts ride on it, each kept alive with `ctx.waitUntil` so the visitor never waits: `voice_resting`
  * when voice rests (it checks the shared day itself, so a visitor who only used up their own raises
  * nothing), and `visitors_blocked` when Turnstile fails on our side, which the hourly check cannot
@@ -58,13 +59,14 @@ async function createSession(request: Request, env: Env, ctx: ExecutionContext):
 
   const { token, conversationId, secretHash } = mintToken();
   const expiresAt = Date.now() + SESSION_TTL_MS;
+  const served = servedMode(env);
   const [, resting, voiceResting] = await Promise.all([
     secretHash.then((hash) => env.CONVERSATION.get(env.CONVERSATION.idFromName(conversationId)).init(hash, expiresAt)),
     restingReason(env, clientIp(request), log),
-    env.ASSISTANT_MODE === "voice" && voiceRestingToday(env, clientIp(request), log),
+    served === "voice" && voiceRestingToday(env, clientIp(request), log),
   ]);
   if (voiceResting) ctx.waitUntil(reportVoiceUsedUp(env, log));
-  const mode = voiceResting ? "text" : env.ASSISTANT_MODE;
+  const mode = voiceResting ? "text" : served;
   const session: SessionResponse = { token, protocol: PROTOCOL_VERSION, mode, expiresAt, resting };
   return json(session);
 }
@@ -73,11 +75,13 @@ async function createSession(request: Request, env: Env, ctx: ExecutionContext):
  * Hands the upgrade to the conversation's Durable Object, which checks the secret. Any well-formed
  * token reaches an object (one per id, created on demand), so upgrades are rate limited per client
  * IP first. It reuses RL_SESSION's binding under its own `voice:` key: the same 10 a minute, counted
- * apart from /session, which is plenty for a visitor reconnecting.
+ * apart from /session, which is plenty for a visitor reconnecting. 503 with the mode served instead
+ * while voice is off, or not configured.
  */
 async function openVoice(request: Request, env: Env): Promise<Response> {
   if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return json({ error: "upgrade_required" }, 426);
-  if (env.ASSISTANT_MODE !== "voice") return json({ mode: env.ASSISTANT_MODE }, 503);
+  const mode = servedMode(env);
+  if (mode !== "voice") return json({ mode }, 503);
   const parsed = parseToken(tokenFromProtocols(request.headers.get("Sec-WebSocket-Protocol")) ?? "");
   if (!parsed) return json({ error: "unauthorized" }, 401);
   const { success } = await env.RL_SESSION.limit({ key: `voice:${clientIp(request)}` });
@@ -125,16 +129,17 @@ async function prune(db: D1Database, now: number): Promise<void> {
 }
 
 /**
- * Readiness: `missing` lists the names (never values) of required and optional config, and `ok` is
- * false (503) when anything required is missing. 500 when the providers cannot be built for another
- * reason, such as an LLM_PROFILE not cleared for visitors.
+ * Readiness: `missing` lists the names (never values) of required, voice and optional config (see
+ * missingConfig), and `ok` is false (503) when anything required or, with ASSISTANT_MODE "voice",
+ * anything voice needs is missing (text still answers then; `mode` is the one configured). 500 when
+ * the providers cannot be built for another reason, such as an LLM_PROFILE not cleared for visitors.
  */
 function health(env: Env): Response {
   const missing = missingConfig(env);
   const base = { protocol: PROTOCOL_VERSION, mode: env.ASSISTANT_MODE, demo: demoMode(env), missing };
   try {
     const providers = buildProviders(env).label;
-    const ok = missing.required.length === 0;
+    const ok = missing.required.length === 0 && missing.voice.length === 0;
     return json({ ok, ...base, providers }, ok ? 200 : 503);
   } catch (err) {
     if (err instanceof NotConfiguredError) return json({ ok: false, ...base }, 503);

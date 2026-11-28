@@ -6,6 +6,9 @@
 # Never set it in production.
 ASSISTANT_DEMO=1
 MINIMAX_API_KEY=
+# Speech-to-text (Deepgram Flux). Without it voice is off and the assistant answers in text; demo
+# mode has no stand-in for it. Voice under `npm run dev` bills the Deepgram account it belongs to.
+DEEPGRAM_API_KEY=
 ANTHROPIC_API_KEY=
 # Turnstile: Cloudflare's published always-pass TEST secret, not a real one. It accepts only the
 # test token XXXX.DUMMY.TOKEN.XXXX, which the playground's test site key produces.

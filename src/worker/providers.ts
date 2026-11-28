@@ -41,7 +41,7 @@ export const DEMO_REPLIES: DemoReply[] = [
     match: /\b(you built|were you|are you|what model|this assistant)\b/i,
     text:
       "Right now I'm running in demo mode, so these answers are scripted rather than written by a language model. " +
-      "Normally a MiniMax model answers from Yash's knowledge, and Deepgram Flux on Cloudflare Workers AI turns your speech into text.",
+      "Normally a MiniMax model answers from Yash's knowledge, and Deepgram's Flux model turns your speech into text.",
     refs: ["project:assistant"],
     coverage: "direct",
   },
@@ -113,11 +113,26 @@ export interface Providers {
   label: string;
 }
 
+/** Speech-to-text without DEEPGRAM_API_KEY: every open fails. Voice is then offered to no one (config.ts servedMode). */
+const NO_STT: SttPort = {
+  id: "none",
+  async open(cb) {
+    cb.onError(new Error("DEEPGRAM_API_KEY is not set"));
+    return { send() {}, close() {} };
+  },
+};
+
+/** Deepgram Flux when DEEPGRAM_API_KEY is set (there is no demo stand-in), NO_STT otherwise. */
+export function buildStt(env: Env): SttPort {
+  const key = env.DEEPGRAM_API_KEY?.trim();
+  return key ? createFluxStt({ apiKey: key, connect: connectWorker }) : NO_STT;
+}
+
 /**
  * The providers for one conversation. MiniMax LLM (profile from LLM_PROFILE) and MiniMax speech when
  * the key is set (it always wins). Without it, the scripted demo LLM and silent fake speech only when
- * ASSISTANT_DEMO is "1"; otherwise NotConfiguredError. Flux always: Workers AI needs no key. An
- * unknown LLM_PROFILE, or one not cleared for visitors, throws.
+ * ASSISTANT_DEMO is "1"; otherwise NotConfiguredError. Speech-to-text from buildStt. An unknown
+ * LLM_PROFILE, or one not cleared for visitors, throws.
  */
 export function buildProviders(env: Env): Providers {
   const profile = env.LLM_PROFILE?.trim() || DEFAULT_LLM_PROFILE;
@@ -133,7 +148,7 @@ export function buildProviders(env: Env): Providers {
   const tts = minimaxKey
     ? createMiniMaxTts({ apiKey: minimaxKey, voiceId: env.TTS_VOICE, connect: connectWorker })
     : createFakeTts();
-  const stt = createFluxStt({ ai: env.AI });
+  const stt = buildStt(env);
   const llmLabel = real ? `${profile} (${llm.model})` : "fake (demo replies)";
   const prices = real && isLlmProfileId(profile) ? LLM_PROFILES[profile].prices : null;
   return { llm, prices, tts, stt, label: `llm ${llmLabel}, tts ${tts.id}, stt ${stt.id}` };

@@ -4,13 +4,13 @@ import type { Env } from "./env";
 import { readOutage } from "./outage-flag";
 import { visitorKey } from "./visitor";
 
-/** What the day's shared ceilings count: model turns, mic seconds sent to Flux, characters sent to MiniMax speech. */
+/** What the day's shared ceilings count: model turns, mic seconds sent to Deepgram Flux, characters sent to MiniMax speech. */
 export type LedgerUnit = "turns" | "voice_seconds" | "tts_chars";
 /** The units voice reserves ahead of use, giving back what it did not use. */
 export type VoiceUnit = Exclude<LedgerUnit, "turns">;
 
 /** Each unit's daily ceiling when its var is missing; wrangler.jsonc sets the same values. */
-export const DEFAULT_CEILINGS: Readonly<Record<LedgerUnit, number>> = { turns: 400, voice_seconds: 780, tts_chars: 60_000 };
+export const DEFAULT_CEILINGS: Readonly<Record<LedgerUnit, number>> = { turns: 400, voice_seconds: 1800, tts_chars: 60_000 };
 /** Model turns per visitor (client IP) per day when DAILY_TURNS_PER_IP is missing. */
 export const DEFAULT_TURNS_PER_IP = 60;
 /** Mic seconds per visitor (client IP) per day when DAILY_VOICE_SECONDS_PER_IP is missing. */
@@ -315,12 +315,24 @@ async function visitorVoiceResting(env: Env, ip: string, log: Log): Promise<bool
   }
 }
 
-/** Whether voice rests today for this visitor: its next audio block or its next reply's speech would pass a ceiling, everyone's or the visitor's. */
+/**
+ * Whether voice rests for a Deepgram refusal (the `voice_outage` flag: a refused key or used-up
+ * credit) until the hourly check clears it. True when the read fails.
+ */
+export async function voiceOutage(env: Env, log: Log): Promise<boolean> {
+  return (await attempt(async () => (await readOutage(env.DB, "voice_outage")) !== null, log)) !== false;
+}
+
+/**
+ * Whether voice rests for this visitor: its next audio block or its next reply's speech would pass
+ * a ceiling today, everyone's or the visitor's, or Deepgram refused the key or credit (voiceOutage).
+ */
 export async function voiceRestingToday(env: Env, ip: string, log: Log): Promise<boolean> {
   const resting = await Promise.all([
     voiceUnitResting(env, "voice_seconds", log),
     voiceUnitResting(env, "tts_chars", log),
     visitorVoiceResting(env, ip, log),
+    voiceOutage(env, log),
   ]);
   return resting.some(Boolean);
 }

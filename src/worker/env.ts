@@ -2,7 +2,6 @@ import type { Conversation } from "./conversation";
 
 /** Bindings and vars from wrangler.jsonc; secrets come from .dev.vars locally and Worker secrets in prod. */
 export interface Env {
-  AI: Ai;
   ASSETS: Fetcher;
   /** Typed so `stub.init(...)` is checked RPC. */
   CONVERSATION: DurableObjectNamespace<Conversation>;
@@ -16,17 +15,19 @@ export interface Env {
   // ledger.ts. Set to anything but a whole number: 0, which pauses what it counts, and an error log.
   /** Model turns, all visitors together. */
   DAILY_TURNS?: string;
-  /** Mic seconds sent to Flux, all visitors together. Voice rests (text carries on) past it. */
+  /** Mic seconds sent to Deepgram Flux, all visitors together. Voice rests (text carries on) past it. */
   DAILY_VOICE_SECONDS?: string;
   /** Characters sent to MiniMax speech, all visitors together. Voice rests past it. */
   DAILY_TTS_CHARS?: string;
   /** Model turns per visitor (client IP), text and voice together. */
   DAILY_TURNS_PER_IP?: string;
-  /** Mic seconds sent to Flux per visitor (client IP), so one visitor cannot use up the day's. Voice rests for them past it. */
+  /** Mic seconds sent to Deepgram Flux per visitor (client IP), so one visitor cannot use up the day's. Voice rests for them past it. */
   DAILY_VOICE_SECONDS_PER_IP?: string;
   /** "1" serves scripted demo replies and silent speech when MINIMAX_API_KEY is missing (config.ts). Never set in production. */
   ASSISTANT_DEMO?: string;
   MINIMAX_API_KEY?: string;
+  /** Deepgram's API key, for speech-to-text (Flux). Without it voice is off and the assistant answers in text (config.ts servedMode). */
+  DEEPGRAM_API_KEY?: string;
   ANTHROPIC_API_KEY?: string;
   /** Without it `/assistant/session` refuses every visitor (503), rather than skipping the check. */
   TURNSTILE_SECRET?: string;

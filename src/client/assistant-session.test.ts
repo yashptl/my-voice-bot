@@ -145,7 +145,7 @@ afterEach(() => {
 describe("DISCLOSURE", () => {
   it("is the agreed text", () => {
     expect(DISCLOSURE).toBe(
-      "You're talking to an AI assistant, not Yash. Your messages go to MiniMax, which writes the answers and the voice and may use them to improve its services, and to Cloudflare, which runs the assistant and turns speech into text without keeping it. Conversations are deleted after 30 days, and Yash may read the questions the assistant couldn't fully answer. Please don't share personal details here.",
+      "You're talking to an AI assistant, not Yash. Your messages go to MiniMax, which writes the answers and the voice and may use them to improve its services, to Cloudflare, which runs the assistant, and in voice mode to Deepgram, which turns speech into text without keeping it. Conversations are deleted after 30 days, and Yash may read the questions the assistant couldn't fully answer. Please don't share personal details here.",
     );
   });
 });
@@ -1214,6 +1214,22 @@ describe("the voice view", () => {
       ws.serverClose(code, reason);
       expect(s.snapshot.voice).toMatchObject({ state: "off", ended });
       expect(s.snapshot.notice).toBe("Voice disconnected. You can keep typing, or start voice again.");
+    });
+
+    it("is reconnect after the server's normal reconnect close, with its own notice, and talk() continues on the same session", async () => {
+      const { s, ws } = await voiceReady();
+      ws.serverClose(1000, "reconnect");
+      expect(s.snapshot.voice).toMatchObject({ state: "off", ended: "reconnect" });
+      expect(s.snapshot.notice).toBe("Voice paused. Talk again to keep going; the conversation continues.");
+      expect(s.snapshot.limitReached).toBe(false);
+      const talking = s.talk();
+      expect(s.snapshot.voice).toMatchObject({ state: "connecting", ended: null });
+      await until(() => sockets.length === 2);
+      expect(sockets[1]!.protocols).toEqual(sockets[0]!.protocols); // the same session token
+      sockets[1]!.open();
+      await talking;
+      expect(s.snapshot.voice).toMatchObject({ state: "listening", mic: "live", ended: null });
+      expect(sessionCalls).toBe(1);
     });
 
     it("is limit after a limit error and its close", async () => {

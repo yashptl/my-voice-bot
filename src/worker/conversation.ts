@@ -14,13 +14,23 @@ import { raiseAlert, reportOutage, reportVoiceUsedUp } from "./alerts";
 import { ConversationState, type Log } from "./conversation-state";
 import type { Env } from "./env";
 import { recordGap, type Gap } from "./gap-log";
-import { admitTurn, AUDIO_BLOCK_SECONDS, release, releaseAudio, reserve, reserveAudio, voiceUnitResting, type TurnSpend } from "./ledger";
+import {
+  admitTurn,
+  AUDIO_BLOCK_SECONDS,
+  release,
+  releaseAudio,
+  reserve,
+  reserveAudio,
+  voiceOutage,
+  voiceUnitResting,
+  type TurnSpend,
+} from "./ledger";
 import { buildProviders } from "./providers";
 import { textTurn } from "./text-turn";
 import { recordTurn, type TurnSource } from "./turn-log";
-import { OUTAGE_ERRORS } from "./turn-failure";
+import { OUTAGE_ERRORS, VOICE_OUTAGE_ERRORS } from "./turn-failure";
 import { clientIp } from "./visitor";
-import { VOICE_IDLE_CLOSE_MS, VOICE_RESTING_MESSAGE, VoiceLoop } from "./voice-loop";
+import { VOICE_IDLE_CLOSE_MS, VOICE_RESTING_MESSAGE, VoiceLoop, type VoiceFailure } from "./voice-loop";
 
 /** Client JSON messages are tiny; anything bigger is refused without parsing. */
 const MAX_TEXT_FRAME = 4096;
@@ -171,7 +181,7 @@ export class Conversation extends DurableObject<Env> {
       log,
       onRecord: (record) => this.logTurn(record, log),
       onGap: (gap) => this.logGap(gap, conversationId, log),
-      onVoiceFailure: (reason) => this.alert("voice_failed", reason, log),
+      onVoiceFailure: (reason) => this.voiceFailed(reason, log),
     });
 
     const previous = this.live;
@@ -207,16 +217,17 @@ export class Conversation extends DurableObject<Env> {
 
   /**
    * The socket's first block of the day's mic audio, reserved before it is accepted. Null when voice
-   * rests for the day: no block left, for everyone or for this visitor, or not one reply's speech
-   * (or the database fails: fails closed).
+   * rests: no block left today, for everyone or for this visitor, not one reply's speech, or Deepgram
+   * refused the key or credit (the voice outage flag), or the database fails (fails closed).
    */
   private async reserveFirstAudio(ip: string, log: Log): Promise<{ day: string; seconds: number } | null> {
-    const [day, speechResting] = await Promise.all([
+    const [day, speechResting, outage] = await Promise.all([
       reserveAudio(this.env, ip, AUDIO_BLOCK_SECONDS, log),
       voiceUnitResting(this.env, "tts_chars", log),
+      voiceOutage(this.env, log),
     ]);
     if (day === null) return null;
-    if (!speechResting) return { day, seconds: AUDIO_BLOCK_SECONDS };
+    if (!speechResting && !outage) return { day, seconds: AUDIO_BLOCK_SECONDS };
     await releaseAudio(this.env, ip, AUDIO_BLOCK_SECONDS, day, log);
     return null;
   }
@@ -350,9 +361,18 @@ export class Conversation extends DurableObject<Env> {
     }
   }
 
-  /** An alert raised from a visitor's conversation, kept alive past the response; raiseAlert reports its own failures. */
-  private alert(kind: "voice_failed", reason: string, log: Log): void {
-    this.ctx.waitUntil(raiseAlert(this.env, kind, reason, log));
+  /**
+   * Speech that broke, kept alive past the response. Deepgram refusing the key or saying the credit
+   * is used up rests voice for everyone until the hourly check finds it answering again, with one
+   * `voice_outage` email per outage (reportOutage); anything else raises `voice_failed`. Both report
+   * their own failures.
+   */
+  private voiceFailed(reason: VoiceFailure, log: Log): void {
+    this.ctx.waitUntil(
+      VOICE_OUTAGE_ERRORS.has(reason)
+        ? reportOutage(this.env, reason, log, Date.now(), "voice_outage")
+        : raiseAlert(this.env, "voice_failed", reason, log),
+    );
   }
 
   /**

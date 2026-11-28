@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 // no-inline: a small file would otherwise become a data: URL; the worklet must load same-origin.
 import workletUrl from "../src/client/capture-worklet.js?url&no-inline";
 import type { MicState } from "../src/client/half-duplex";
@@ -6,9 +6,11 @@ import type { MicSource } from "../src/client/mic";
 import { startSession } from "../src/client/text-chat";
 import { getTurnstileToken, TEST_SITE_KEY } from "../src/client/turnstile";
 import { VoiceSession, type VoiceSessionEventOf } from "../src/client/voice-session";
+import type { SessionResponse } from "../src/protocol/chat";
 import type { DataLine } from "../src/protocol/data-line";
 import type { AssistantState } from "../src/protocol/events";
 import type { ClientMark, Mark, TurnRecord } from "../src/protocol/turn-record";
+import { VOICE_CLOSE } from "../src/protocol/voice";
 
 // Test questions made as described in fixtures/README.md; whichever exist are offered as sources.
 const FIXTURES = import.meta.glob<string>("./fixtures/*.wav", { query: "?url", import: "default", eager: true });
@@ -51,6 +53,8 @@ export function VoiceSpike() {
   const [sourceKey, setSourceKey] = useState("mic");
   const [chosenFile, setChosenFile] = useState<File | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  /** The session the last Connect used: after a `reconnect` close, Connect continues its conversation. */
+  const lastSession = useRef<SessionResponse | null>(null);
 
   useEffect(() => {
     const addLog = (line: string) => setLog((lines) => [`${clock()}  ${line}`, ...lines].slice(0, 100));
@@ -139,12 +143,19 @@ export function VoiceSpike() {
 
   const connected = connection.status === "open";
   const current = turns.at(-1);
+  /** The server closed this connection after its share of answers; nothing went wrong. */
+  const paused = connection.status === "closed" && connection.reason === VOICE_CLOSE.reconnect;
 
   const connect = () => {
     setProblem(null);
     setProviders(null);
     const baseUrl = `${window.location.origin}/assistant`;
-    const getSession = async () => startSession({ baseUrl, turnstile: await getTurnstileToken(TEST_SITE_KEY) });
+    const getSession = async () => {
+      const last = lastSession.current;
+      if (paused && last && last.expiresAt - Date.now() > 60_000) return last;
+      lastSession.current = await startSession({ baseUrl, turnstile: await getTurnstileToken(TEST_SITE_KEY) });
+      return lastSession.current;
+    };
     session.connect(getSession, baseUrl).catch((err: unknown) => setProblem(message(err)));
   };
 
@@ -221,6 +232,7 @@ export function VoiceSpike() {
           {connection.status}
           {connection.mode ? ` · mode ${connection.mode}` : ""}
           {connection.detail ? ` · ${connection.detail}` : ""}
+          {paused ? " · paused after this connection's share of answers; Connect continues the same conversation" : ""}
         </dd>
         <dt>Providers</dt>
         <dd>{providers ?? "–"}</dd>
