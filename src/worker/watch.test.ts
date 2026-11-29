@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sqliteD1 } from "../../tests/sqlite-d1";
 import type { CanaryResult } from "./canary";
 import type { Env } from "./env";
@@ -196,5 +196,89 @@ describe("watch", () => {
     expect(h.sent).toEqual([]);
     expect(await readOutage(h.env.DB)).toMatchObject({ alerted: false });
     expect(c.warn).toHaveBeenCalledWith("alert outage not sent: ALERT_TO or the ALERT_EMAIL binding is missing");
+  });
+});
+
+describe("watch and voice", () => {
+  /** Deepgram as connectWorker reaches it: accepts with a socket, or refuses with `status`. */
+  function deepgram(status = 101) {
+    const urls: string[] = [];
+    const sockets: { sent: unknown[]; closed: boolean }[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      urls.push(url);
+      if (status !== 101) return { status, webSocket: null, text: async () => "" };
+      const socket = {
+        sent: [] as unknown[],
+        closed: false,
+        binaryType: "blob",
+        accept() {},
+        send(data: unknown) {
+          socket.sent.push(data);
+        },
+        close() {
+          socket.closed = true;
+        },
+        addEventListener() {},
+      };
+      sockets.push(socket);
+      return { status: 101, webSocket: socket };
+    });
+    return { urls, sockets };
+  }
+  beforeEach(() => {
+    canary = { ok: true, ms: 450, reason: null };
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("asks nothing of Deepgram while voice has no outage", async () => {
+    spies();
+    const d = deepgram();
+    await watch(setup({ ASSISTANT_MODE: "voice", DEEPGRAM_API_KEY: "d" }).env);
+    expect(d.urls).toEqual([]);
+  });
+
+  it("clears the voice outage once Deepgram accepts a session, sending it no audio", async () => {
+    const c = spies();
+    const d = deepgram();
+    const h = setup({ ASSISTANT_MODE: "voice", DEEPGRAM_API_KEY: "d" });
+    await setOutage(h.env.DB, "stt_quota", 1000, "voice_outage");
+    await watch(h.env);
+    expect(d.urls).toHaveLength(1);
+    expect(d.sockets[0]?.sent).toEqual(['{"type":"CloseStream"}']);
+    expect(d.sockets[0]?.closed).toBe(true);
+    expect(await readOutage(h.env.DB, "voice_outage")).toBeNull();
+    expect(c.info).toHaveBeenCalledWith("voice outage cleared: Deepgram accepted a session");
+    expect(h.sent).toEqual([]);
+  });
+
+  it("keeps the voice outage, emailing nothing more, while Deepgram still refuses", async () => {
+    const c = spies();
+    deepgram(401);
+    const h = setup({ ASSISTANT_MODE: "voice", DEEPGRAM_API_KEY: "d" });
+    await setOutage(h.env.DB, "stt_auth", 1000, "voice_outage");
+    await markOutageAlerted(h.env.DB, 1000, "voice_outage");
+    await watch(h.env);
+    expect(await readOutage(h.env.DB, "voice_outage")).toMatchObject({ reason: "stt_auth", alerted: true });
+    expect(c.error).toHaveBeenCalledWith(expect.stringMatching(/^voice outage stays: .*HTTP 401/));
+    expect(h.sent).toEqual([]);
+  });
+
+  it("with voice on and DEEPGRAM_API_KEY missing: raises misconfigured naming it, and the text canary still runs", async () => {
+    spies();
+    canary = { ok: true, ms: 450, reason: null };
+    const h = setup({ ASSISTANT_MODE: "voice" });
+    await watch(h.env);
+    expect(calls).toBe(1);
+    expect(h.sent.map((m) => m.subject)).toEqual(["Assistant alert: misconfigured"]);
+    expect(h.sent[0]?.text).toContain("DEEPGRAM_API_KEY (voice is off; text still answers)");
+  });
+
+  it("names DEEPGRAM_API_KEY with the required names when both are missing, in one email", async () => {
+    spies();
+    script({ ok: false, ms: 0, reason: "not configured" });
+    const h = setup({ ASSISTANT_MODE: "voice", MINIMAX_API_KEY: undefined });
+    await watch(h.env);
+    expect(h.sent.map((m) => m.subject)).toEqual(["Assistant alert: misconfigured"]);
+    expect(h.sent[0]?.text).toContain("missing: MINIMAX_API_KEY, DEEPGRAM_API_KEY");
   });
 });

@@ -1,6 +1,6 @@
 # 0002: How each processor handles visitor data
 
-- **Status:** Recorded 2026-11-07 (Phase 0, Task 11); owner decisions and the data inventory added 2026-11-11. Feeds the privacy decision in [0001](0001-phase-0-results.md) and the visitor disclosure.
+- **Status:** Recorded 2026-11-07 (Phase 0, Task 11); owner decisions and the data inventory added 2026-11-11; Deepgram's own API replaced Workers AI for speech-to-text on 2026-11-28 (the Deepgram section was re-read that day). Feeds the privacy decision in [0001](0001-phase-0-results.md) and the visitor disclosure.
 - **Method:** Primary sources only (each vendor's own policies, terms and docs), all read 2026-11-07. Wording is summarised, not quoted. **Not stated** means the sources listed here don't say. It does not mean "no".
 
 ## What reaches whom
@@ -9,7 +9,7 @@
 | --- | --- | --- |
 | MiniMax text API (`MiniMax-M3.1-Flash` / `MiniMax-M3`) | The stable prompt (rules plus public knowledge), the conversation so far and the visitor's message, typed or transcribed | Reply text (thinking stays inside the adapter) |
 | MiniMax speech API (`speech-2.8-turbo`) | The assistant's reply sentences only, never visitor text | 24 kHz PCM audio |
-| Cloudflare Workers AI, running Deepgram Flux (`@cf/deepgram/flux`) | Visitor microphone audio in voice mode (16 kHz PCM) | Transcripts and turn events |
+| Deepgram, running Flux (`flux-general-en`) on its own API since 2026-11-28 | Visitor microphone audio in voice mode (16 kHz PCM), and the knowledge's keyterms (public names such as Yash's employers) in the request URL | Transcripts and turn events |
 | Cloudflare Workers and Durable Objects (this app's own runtime and storage) | Everything above, in transit; the `Conversation` object holds the history, deleted 30 days after the session expires | Not applicable |
 
 The code strips invisible characters and caps length, and nothing more: visitor text is not redacted (see Owner decisions below).
@@ -27,7 +27,9 @@ The code strips invisible characters and caps length, and nothing more: visitor 
 | Customer duties | The Terms make Yash, as the API customer, responsible for having consent from the people whose personal information is sent. Data requests go to MiniMax at api@minimax.io. |
 | Sources (read 2026-11-07) | API Terms of Service, effective March 30, 2026: https://platform.minimax.io/protocol/terms-of-service · API Privacy Policy, updated March 30, 2026: https://platform.minimax.io/protocol/privacy-policy · Overview pages that link the product terms and policies: https://www.minimax.io/terms-of-service-v2.html (updated April 15, 2026) and https://www.minimax.io/privacy-policy-v2.html · API Overview (speech is stateless): https://platform.minimax.io/docs/api-reference/api-overview. The consumer Audio app policy at minimax.io/audio covers MiniMax's own apps, not the API, so it does not apply. The M3 training-content summary linked from https://platform.minimax.io/docs/guides/transparency could not be read as text and is not relied on. |
 
-## Cloudflare Workers AI (where Flux runs)
+## Cloudflare Workers AI (where Flux ran until 2026-11-28)
+
+Since 2026-11-28 Workers AI receives nothing: the mic audio goes to Deepgram directly (next section). The findings below are kept for the record; the last row still applies, because the Durable Object and D1 are Cloudflare's.
 
 | Item | Finding |
 | --- | --- |
@@ -40,18 +42,20 @@ The code strips invisible characters and caps length, and nothing more: visitor 
 | What this means here | The `Conversation` Durable Object stores visitor text and transcripts. That storage is a feature this app chooses, so the zero-retention promise does not cover it: its retention is this app's own 30-day deletion commitment. For the Durable Object that is enforced in code: `init` sets a storage alarm for 30 days after the session expires, and the alarm deletes everything the object stored (`deleteAll`). The D1 turn log holds no visitor text (measurements only, see `migrations/0001_init.sql`), and the hourly cron deletes its rows 30 days after they were written. The gap log does hold visitor text, on the same 30-day schedule (see the data inventory). |
 | Sources (read 2026-11-07) | Workers AI data usage, last updated Oct 16, 2026: https://developers.cloudflare.com/workers-ai/platform/data-usage/ · Flux model page: https://developers.cloudflare.com/workers-ai/models/flux/ · Workers AI overview: https://developers.cloudflare.com/workers-ai/ · Privacy Policy, effective Nov 4, 2025: https://www.cloudflare.com/privacypolicy/ · Self-Serve Subscription Agreement, updated Sept 12, 2025: https://www.cloudflare.com/terms/ · Sub-processors, updated Oct 1, 2025: https://www.cloudflare.com/gdpr/subprocessors/cloudflare-services/ |
 
-## Deepgram (author of Flux)
+## Deepgram (speech-to-text since 2026-11-28)
 
 | Item | Finding |
 | --- | --- |
-| Role here | Cloudflare lists Flux as a Cloudflare-hosted partner model and links Deepgram's terms as its "terms and license". **Whether any audio or transcript from a Workers AI request reaches Deepgram is not stated.** |
+| Role here | Since 2026-11-28 the Worker opens Flux on Deepgram's own API (`wss://api.deepgram.com/v2/listen`) and streams the visitor's mic audio to it in voice mode. Deepgram returns transcripts and turn events. Text mode sends Deepgram nothing. |
 | Legal entity | Deepgram, Inc., San Francisco, California, US (Deepgram Terms, effective Aug 6, 2026). |
 | Jurisdiction | California law, with most disputes sent to individual arbitration. |
-| Data region | On Deepgram's own API, a global endpoint is the default and there are regional endpoints for the EU, Australia and India. A full in-region guarantee needs both a regional endpoint and `mip_opt_out=true`. For Workers AI traffic it is not stated, because Cloudflare decides where the model runs. |
-| Retention | On Deepgram's own API, requests join the Model Improvement Program (MIP) by default, and Deepgram keeps audio, text and transcripts to improve its models. With `mip_opt_out=true`, content is kept only while the request is processed. Request metadata and usage logs, which contain no content, are kept for 90 days. On Workers AI, the Flux page offers a `mip_opt_out` input (default `"false"`) that opts the request out of the MIP, on the same page that marks the model zero-retention. How those two statements fit together is not stated. |
-| Training and opt-outs | Deepgram's Terms grant Deepgram a broad licence to use customer content, including to train models, with a per-request opt-out parameter. This app's Flux adapter always sends `mip_opt_out: "true"` (Task 8), so it opts out whatever the default means on Workers AI. The Flux page says to check Deepgram's docs for pricing effects of opting out. Deepgram's MIP page mentions none, so any price impact on Workers AI is not stated. |
-| Sub-processors | Deepgram publishes a list at https://deepgram.com/privacy/subprocessors. It was not reviewed, because it matters only if Deepgram turns out to receive Workers AI traffic. |
-| Sources (read 2026-11-07) | Your data at Deepgram: https://developers.deepgram.com/trust-security/your-data · Model Improvement Partnership Program: https://developers.deepgram.com/docs/the-deepgram-model-improvement-partnership-program · Deepgram Terms: https://deepgram.com/terms · `mip_opt_out` on Workers AI: https://developers.cloudflare.com/workers-ai/models/flux/ |
+| Data region | The adapter uses the global endpoint, which carries no data residency guarantee. Deepgram has regional endpoints (EU, Australia, India); a full in-region guarantee needs both a regional endpoint and `mip_opt_out=true`. None is used. |
+| Retention | Requests join the Model Improvement Program (MIP) by default, and then Deepgram keeps audio and transcripts to improve its models. **Every request this app makes carries `mip_opt_out=true`**, and for opted-out requests the audio and transcript are retained only for the duration needed to process the request ("zero data retention" in Deepgram's words). Request metadata and usage logs, which contain no audio, text or transcripts, are retrievable for 90 days, and summarised usage is kept beyond that. Keyterms sent in the URL can appear in those usage records (`redact_usage=true` would hide them; not used, as they are public names from the knowledge). An opted-out request shows `mip_opt_out` as `true` in the Deepgram Console under Usage > Logs, which is how to check it. |
+| Training and opt-outs | Deepgram's Terms grant it a broad licence to use customer content, including to train models, with the per-request opt-out above. Deepgram's changelog of 2026-03-05 says pay as you go and Growth customers can opt in or out of the MIP with no change to the rates on deepgram.com/pricing, so opting out costs nothing extra on Yash's pay as you go account. (An older community answer said opting out raised the rate; the changelog supersedes it.) |
+| Sub-processors | Deepgram's list (read 2026-11-28) names 45 sub-processors, by the type of data each handles; no locations and no update date are given. Those listed for audio: Amazon Web Services and Oracle Cloud (hosting, storage, compute), Baseten (model deployment and inference), Cloudflare (security, performance, traffic routing), Coval (evaluation of AI agents), and OpenAI and Anthropic ("interactive text and audio", which reads as Deepgram's Voice Agent product, not speech-to-text). The rest handle sign-up and account data only (CRM, analytics, payments, support tools). The page also says Deepgram may use unnamed third-party speech recognition providers to evaluate its models; whether that can include opted-out requests is not stated. |
+| Sources (read 2026-11-28) | Your data at Deepgram: https://developers.deepgram.com/trust-security/your-data · Model Improvement Partnership Program: https://developers.deepgram.com/docs/the-deepgram-model-improvement-partnership-program · Changelog, 2026-03-05: https://developers.deepgram.com/changelog/2026/3/5 · Sub-processors: https://deepgram.com/privacy/subprocessors · Flux API reference (`mip_opt_out`, `redact_usage`): https://developers.deepgram.com/reference/speech-to-text/listen-flux · Deepgram Terms (read 2026-11-07): https://deepgram.com/terms |
+
+Until 2026-11-28, Flux ran on Workers AI, and whether any audio reached Deepgram then was not stated; the adapter sent `mip_opt_out: "true"` there too.
 
 Not covered: Anthropic. The `anthropic-haiku` profile runs only in the probes, and only when `ANTHROPIC_API_KEY` is set. The Worker refuses it: `buildProviders` (in `src/worker/providers.ts`) throws when `LLM_PROFILE` is `anthropic-haiku`, with or without a key, so it never sees visitor data in Phase 0. It needs its own entry here, and that profile added to the visitor allowlist in `buildProviders`, before it serves visitors. Where Cloudflare stores the `Conversation` Durable Object was not researched either.
 
@@ -78,7 +82,9 @@ Alert emails (kind, UTC time, reason code) never contain visitor text, and the w
 
 A line these sources support. The last sentence describes Phase 1 commitments and becomes true only once they ship:
 
-> This is an AI assistant. Your messages go to MiniMax, a Singapore company that stores data in the US and may use it to improve its services; MiniMax writes and speaks the replies. In voice mode, your speech is turned into text by Deepgram's Flux model on Cloudflare Workers AI, which keeps no audio or text. Please don't share personal details. Yash may read conversations, and this assistant deletes its copy after 30 days.
+> This is an AI assistant. Your messages go to MiniMax, a Singapore company that stores data in the US and may use it to improve its services; MiniMax writes and speaks the replies. In voice mode, your speech is turned into text by Deepgram, which keeps the audio and text only while it processes them. Please don't share personal details. Yash may read conversations, and this assistant deletes its copy after 30 days.
+
+The disclosure in `src/client/disclosure.ts` says, since 2026-11-28, that in voice mode messages go to Deepgram, "which turns speech into text without keeping it".
 
 It must **not** claim any of these:
 
@@ -86,7 +92,7 @@ It must **not** claim any of these:
 - that MiniMax deletes them after any set time;
 - that data stays in one region;
 - that "no one else keeps a copy";
-- that Deepgram itself keeps nothing. The zero-retention promise is Cloudflare's, and the adapter opts out of Deepgram's program on top of that.
+- that Deepgram keeps no record at all. With `mip_opt_out=true` it keeps no audio or transcript after processing, but it keeps request metadata and usage logs (no content) for 90 days.
 
 ## What stays unknown
 
@@ -94,10 +100,10 @@ It must **not** claim any of these:
 2. Whether MiniMax actually trains on API traffic (the Terms allow it), and whether there is any opt-out, for example by contract or on request.
 3. Which region `api.minimax.io` serves compared with the US West host `api-uw.minimax.io`. Also how the Singapore section's statement squares with the US data center in section 9.
 4. Whether the "stateless, does not store user data" statement for speech also covers logging and abuse monitoring.
-5. Whether a Workers AI Flux request sends anything to Deepgram, what `mip_opt_out` changes there, and whether opting out costs more on Workers AI.
-6. Which Cloudflare location, or which sub-processor (CoreWeave in the US, Nebius in England), handles a given Flux request.
+5. Which of Deepgram's audio sub-processors (or which region) handles a given request on the global endpoint, and whether the unnamed third-party providers Deepgram uses to evaluate its models can see opted-out audio.
+6. (Until 2026-11-28 only.) Whether a Workers AI Flux request sent anything to Deepgram, and which Cloudflare location or sub-processor handled it.
 
-Points 1 to 3 can be asked of MiniMax in writing (api@minimax.io), and point 5 of Cloudflare support. A written answer would replace "not stated" here.
+Points 1 to 3 can be asked of MiniMax in writing (api@minimax.io), and point 5 of Deepgram support. A written answer would replace "not stated" here.
 
 ## If MiniMax's terms become a blocker
 

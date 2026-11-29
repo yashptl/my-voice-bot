@@ -19,10 +19,20 @@ import { LLM_IDLE_MS, LLM_TOTAL_MS, STOPPED, within, withDeadlines } from "./dea
 import type { Gap } from "./gap-log";
 import { AUDIO_BLOCK_SECONDS, MAX_SPOKEN_CHARS, type TurnSpend, type VoiceUnit } from "./ledger";
 import { sourcesOf } from "./text-turn";
-import { turnFailure } from "./turn-failure";
+import { sttFailure, turnFailure } from "./turn-failure";
 
-/** Flux sessions per socket; each quiet gap between questions costs one. */
-const MAX_STT_SESSIONS = 60;
+// Workers Free allows 50 external subrequests per invocation, and a voice socket appears to be one
+// invocation for its whole life. An answer makes 2 (the LLM stream and the TTS socket), 3 when the
+// LLM retries, and each Deepgram session 1. Past either limit below the socket closes normally with
+// VOICE_CLOSE.reconnect once no answer is running, and a new socket continues the conversation.
+/** Answers per socket: 15 x 3 = 45 subrequests at most. */
+export const MAX_ANSWERS_PER_SOCKET = 15;
+/**
+ * Deepgram sessions per socket: the 5 subrequests left. A session stays open through the muted
+ * frames the client sends while an answer plays; Deepgram closes one only after about 60 s without
+ * audio (measured with `npm run probe:stt`), so a reopen costs a long pause.
+ */
+export const MAX_STT_SESSIONS = 5;
 /** Frames kept while Flux (re)opens: 10 s of audio; older ones are dropped. */
 const MAX_PENDING_FRAMES = 125;
 
@@ -48,6 +58,7 @@ const CLOSE_PROVIDER = 1011;
 const AUDIO_PREFETCH_SECONDS = 5;
 
 export const VOICE_RESTING_MESSAGE = "Voice is resting for today. You can keep asking in text.";
+const TURN_LIMIT_MESSAGE = "This conversation has reached its question limit.";
 
 /**
  * The day's ceilings as the loop needs them (ledger.ts behind them in the Durable Object). Every
@@ -106,8 +117,10 @@ export interface VoiceLoopOptions {
   /**
    * Called once per failure where `sttFailed` or `ttsFailed` logs, so the owner hears about speech
    * that broke even though the visitor's conversation went on (or ended) without a server error.
+   * `stt_auth` and `stt_quota` (Deepgram refused the key, or its credit is used up) will not fix
+   * themselves: the owner rests voice for everyone (VOICE_OUTAGE_ERRORS in turn-failure.ts).
    */
-  onVoiceFailure?(reason: "stt_failed" | "tts_failed" | "tts_timeout"): void;
+  onVoiceFailure?(reason: VoiceFailure): void;
 }
 
 interface Turn {
@@ -157,23 +170,22 @@ interface EndedTurn {
   record: TurnRecord;
 }
 
+export type VoiceFailure = "stt_failed" | "stt_auth" | "stt_quota" | "tts_failed" | "tts_timeout";
+
 const asError = (e: unknown): Error => (e instanceof Error ? e : new Error(String(e)));
 
-/** Flux's error for the `KeepAlive` the Workers AI proxy sends it after ~5 s without audio (see openStt). */
-const WORKERS_AI_KEEPALIVE = /UNPARSABLE_CLIENT_MESSAGE[^]*`KeepAlive`/;
+/** Flux's error when Deepgram closes a session that had no audio for about 60 s (see MAX_STT_SESSIONS). */
+const DEEPGRAM_IDLE = /INACTIVE_CLIENT/;
 
 /**
  * The log line for an open Flux session that ended. All of these are expected, so none is an error:
- * the Workers AI KeepAlive close and a plain close are info, any other error a warning.
+ * Deepgram's idle close and a plain close are info, any other error a warning.
  */
 function sessionEndedLog(session: number, why: string, openForMs: number, idleMs: number | null): Parameters<Log> {
   const reopens = "it reopens on the next audio frame";
-  if (WORKERS_AI_KEEPALIVE.test(why)) {
+  if (DEEPGRAM_IDLE.test(why)) {
     const quietS = ((idleMs ?? openForMs) / 1000).toFixed(1);
-    return [
-      "info",
-      `stt session ${session} closed by Workers AI after ${quietS} s without audio (known KeepAlive behaviour); ${reopens}`,
-    ];
+    return ["info", `stt session ${session} closed by Deepgram after ${quietS} s without audio (its idle close); ${reopens}`];
   }
   const audio = idleMs === null ? "with no audio sent" : `${idleMs} ms after its last audio`;
   return [why === "closed" ? "info" : "warn", `stt session ${session} ended (${why}) after ${openForMs} ms, ${audio}; ${reopens}`];
@@ -194,10 +206,16 @@ function sessionEndedLog(session: number, why: string, openForMs: number, idleMs
  * against the turn's abort signal: missing one sends a provider error and ends the turn with an
  * error record, and the loop listens again.
  *
- * Flux ending an open session (it does after ~5 s without audio) only drops it, with an `stt`
- * event; the next mic frame opens a new one. Failing to open Flux, the audio limit, the turn limit
- * or the visitor's or everyone's turns running out for the day ends the conversation. The
+ * Flux ending an open session (Deepgram does after about 60 s without audio) only drops it, with an
+ * `stt` event; the next mic frame opens a new one. Failing to open Flux, the audio limit, the turn
+ * limit or the visitor's or everyone's turns running out for the day ends the conversation. Deepgram
+ * refusing the key or saying the credit is used up rests voice, like a used-up day. The
  * conversation's limits and history live in the shared ConversationState.
+ *
+ * One socket takes at most MAX_ANSWERS_PER_SOCKET answers and MAX_STT_SESSIONS Deepgram sessions
+ * (Workers Free's subrequest limit). Past either, the running answer finishes, nothing new starts,
+ * and the socket closes normally with VOICE_CLOSE.reconnect; a new socket continues the
+ * conversation. When the conversation has no questions left, the turn-limit close is sent instead.
  *
  * Voice has daily ceilings of its own (`ledger`). Mic audio is reserved AUDIO_BLOCK_SECONDS at a
  * time, the next block in the background once less than AUDIO_PREFETCH_SECONDS is left, so audio
@@ -240,8 +258,12 @@ export class VoiceLoop {
   /** Mic audio the meter accepted on this socket, in bytes. */
   private audioHeardBytes = 0;
   private reservingAudio = false;
-  /** A reservation was refused: voice rests for the day once the running answer ends. */
+  /** A reservation was refused, or Deepgram refused the key or credit: voice rests once the running answer ends. */
   private resting = false;
+  /** Answers started on this socket (MAX_ANSWERS_PER_SOCKET). */
+  private answers = 0;
+  /** This socket used its answers or Deepgram sessions: it closes with `reconnect` once the running answer ends. */
+  private reconnecting = false;
 
   constructor(o: VoiceLoopOptions) {
     this.o = o;
@@ -435,24 +457,49 @@ export class VoiceLoop {
   }
 
   private rest(): void {
-    this.o.log?.("info", "voice is resting for the day; closing the socket");
+    this.o.log?.("info", "voice is resting; closing the socket");
     this.sendError("voice_resting", VOICE_RESTING_MESSAGE);
     this.end(CLOSE_POLICY, "voice resting");
   }
 
+  /** This socket used its share (MAX_ANSWERS_PER_SOCKET or MAX_STT_SESSIONS): closes once the running answer (if any) has ended. */
+  private reconnectAfterAnswer(): void {
+    if (this.closed) return;
+    this.reconnecting = true;
+    if (!this.current) this.reconnect();
+  }
+
+  /**
+   * Closes normally with `reconnect`, so the client can offer to keep talking on a new socket. When
+   * the conversation has no questions left, the turn-limit close wins: a new socket could not ask.
+   */
+  private reconnect(): void {
+    if (this.o.state.turnsLeft === 0) {
+      this.send({ type: "error", code: "limit", message: TURN_LIMIT_MESSAGE });
+      return this.end(CLOSE_POLICY, VOICE_CLOSE.turnLimit);
+    }
+    this.o.log?.(
+      "info",
+      `closing the voice socket with reconnect: ${this.answers} of ${MAX_ANSWERS_PER_SOCKET} answers, ${this.sttOpens} of ${MAX_STT_SESSIONS} speech recognition sessions`,
+    );
+    this.end(CLOSE_NORMAL, VOICE_CLOSE.reconnect);
+  }
+
   /**
    * Opens a Flux session (one at a time), then forwards the frames that queued meanwhile. Failing to
-   * open ends the conversation. Once open, a session that errors or closes is only dropped and the
-   * next frame opens a new one: on Workers AI, Flux dies after ~5 s without audio (the platform sends
-   * it a `KeepAlive` it rejects), and the half-duplex client does go quiet between questions.
+   * open ends the conversation (or rests voice, see sttFailed). Once open, a session that errors or
+   * closes is only dropped and the next frame opens a new one: Deepgram closes a session after about
+   * 60 s without audio, and the half-duplex client does go quiet between questions. Nothing opens
+   * once the socket is about to rest or reconnect; past MAX_STT_SESSIONS the socket reconnects.
    */
   private openStt(): Promise<void> {
+    if (this.resting || this.reconnecting) return Promise.resolve();
     this.opening ??= (async () => {
-      const number = ++this.sttOpens;
-      if (number > MAX_STT_SESSIONS) {
-        // Ends the conversation, so `opening` staying set does not matter.
-        return this.sttFailed(new Error(`gave up after ${MAX_STT_SESSIONS} speech recognition sessions`));
+      if (this.sttOpens >= MAX_STT_SESSIONS) {
+        // The socket closes, so `opening` staying set does not matter.
+        return this.reconnectAfterAnswer();
       }
+      const number = ++this.sttOpens;
       const generation = ++this.sttGeneration;
       const live = () => generation === this.sttGeneration && !this.closed;
       let opened = false;
@@ -505,10 +552,17 @@ export class VoiceLoop {
     session?.close();
   }
 
+  /**
+   * Speech recognition could not open. Deepgram refusing the key or saying the credit is used up
+   * will not mend itself: voice rests (after the running answer), and the owner rests it for
+   * everyone. Anything else ends the conversation with a provider error the visitor can retry.
+   */
   private sttFailed(e: Error): void {
     if (this.closed) return;
+    const failure = sttFailure(e);
     this.o.log?.("error", `stt failed: ${e.message}`);
-    this.o.onVoiceFailure?.("stt_failed");
+    this.o.onVoiceFailure?.(failure);
+    if (failure !== "stt_failed") return this.restAfterAnswer();
     this.send({ type: "error", code: "provider", message: "Speech recognition stopped. Please reconnect." });
     this.end(CLOSE_PROVIDER, VOICE_CLOSE.speechRecognitionFailed);
   }
@@ -544,14 +598,16 @@ export class VoiceLoop {
   }
 
   private startTurn(question: string, eagerAt: number | null): void {
-    // Voice is resting: the running answer finishes and the socket closes, so nothing new starts.
-    if (this.resting) return;
+    // Voice is resting or this socket is used up: the running answer finishes and the socket closes, so nothing new starts.
+    if (this.resting || this.reconnecting) return;
     // Counted now, with no await before it, so a text answer cannot take the conversation's last turn too.
     if (!this.o.state.startTurn()) {
-      this.send({ type: "error", code: "limit", message: "This conversation has reached its question limit." });
+      this.send({ type: "error", code: "limit", message: TURN_LIMIT_MESSAGE });
       return this.end(CLOSE_POLICY, VOICE_CLOSE.turnLimit);
     }
     if (this.current) this.interrupt(this.current, null);
+    // Counted after the interrupt above, so the answer it cuts short does not close the socket.
+    if (++this.answers >= MAX_ANSWERS_PER_SOCKET) this.reconnecting = true;
 
     const receivedAt = this.o.now();
     const t: Turn = {
@@ -689,9 +745,7 @@ export class VoiceLoop {
       }
     }
     if (t.stopped) return;
-    this.endTurn(t, prose ?? t.sentences.map((s) => s.text).join(" "));
-    // The assistant is resting for an outage: like a refused turn, end the conversation, after the record is written.
-    if (outage) this.end(CLOSE_POLICY, "resting");
+    this.endTurn(t, prose ?? t.sentences.map((s) => s.text).join(" "), outage);
   }
 
   /**
@@ -816,7 +870,12 @@ export class VoiceLoop {
     this.o.onRecord?.(record);
   }
 
-  private endTurn(t: Turn, assistantText: string): void {
+  /**
+   * Ends `t`: history, the record and turn.end. Then, in order: an outage (the assistant rests, like
+   * a refused turn) ends the conversation; voice resting closes the socket; a used-up socket closes
+   * with `reconnect`; otherwise the loop listens again.
+   */
+  private endTurn(t: Turn, assistantText: string, outage = false): void {
     t.stopped = true;
     this.lastActivityAt = this.o.now();
     if (this.current === t) this.current = null;
@@ -827,7 +886,9 @@ export class VoiceLoop {
     this.send({ type: "turn.end", turnId: t.id, record });
     // Like close(): a turn interrupted while its spend was pending never called the model, so no row.
     if (t.spent) this.o.onRecord?.(record);
+    if (outage) return this.end(CLOSE_POLICY, "resting");
     if (this.resting) return this.rest();
+    if (this.reconnecting) return this.reconnect();
     this.send({ type: "state", state: "listening" });
     this.armIdle(this.o.idleCloseMs);
   }

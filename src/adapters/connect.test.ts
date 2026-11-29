@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { createServer, type AddressInfo, type Server } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
+import { UpgradeRefused } from "../ports/websocket";
 import { connectNode, connectWorker } from "./connect";
 
 const until = async (cond: () => boolean, ms = 2000) => {
@@ -57,11 +58,12 @@ describe("connectWorker", () => {
     expect(urls).toEqual(["http://localhost:8787/x"]);
   });
 
-  it("rejects with the HTTP status and a short body when the upgrade is refused", async () => {
+  it("rejects with UpgradeRefused, carrying the HTTP status and a short body, when the upgrade is refused", async () => {
     vi.stubGlobal("fetch", async () => ({ status: 401, webSocket: null, text: async () => "invalid api key" }));
-    await expect(connectWorker("wss://api.minimax.io/ws/v1/t2a_v2", {})).rejects.toThrow(
-      /api\.minimax\.io.*401.*invalid api key/,
-    );
+    const err = await connectWorker("wss://api.minimax.io/ws/v1/t2a_v2", {}).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(UpgradeRefused);
+    expect((err as UpgradeRefused).status).toBe(401);
+    expect((err as Error).message).toMatch(/api\.minimax\.io.*401.*invalid api key/);
   });
 });
 
@@ -161,7 +163,10 @@ describe("connectNode", () => {
     expect(closes).toEqual([1000]);
   });
 
-  it("rejects with the HTTP status when the server refuses the upgrade", async () => {
-    await expect(connectNode(await echoServer({ reject: 401 }), {})).rejects.toThrow(/401/);
+  it("rejects with UpgradeRefused and the HTTP status when the server refuses the upgrade", async () => {
+    const err = await connectNode(await echoServer({ reject: 402 }), {}).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(UpgradeRefused);
+    expect((err as UpgradeRefused).status).toBe(402);
+    expect((err as Error).message).toMatch(/127\.0\.0\.1.*402/);
   });
 });

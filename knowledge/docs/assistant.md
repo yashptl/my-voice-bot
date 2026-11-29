@@ -12,7 +12,7 @@ How it works, in plain words:
 - Each conversation gets its own Durable Object, a small stateful server process that holds that conversation's history and runs the voice loop on the server.
 - The language model and the voice come from MiniMax. Text answers come from MiniMax-M3.1-Flash, the only candidate that passed the assistant's safety test; the model for voice is still being chosen by measured speed.
 - The whole knowledge base sits at the front of the prompt instead of being searched piece by piece, so the model sees all of it at once and the provider can cache it.
-- In voice mode, Deepgram Flux on Cloudflare Workers AI turns speech into text and decides when the visitor has finished speaking. MiniMax then speaks the reply one sentence at a time, so the voice can start before the whole reply is written.
+- In voice mode, Deepgram's Flux model, called on Deepgram's own API, turns speech into text and decides when the visitor has finished speaking. MiniMax then speaks the reply one sentence at a time, so the voice can start before the whole reply is written.
 - The model, speech-to-text and voice providers each sit behind a small interface with a scripted stand-in, so the tests and a demo mode run without any API keys.
 - An eval suite of about 40 test questions runs against the real model. It checks that the assistant sticks to the knowledge, offers the closest evidence without implying a yes, corrects false premises and ignores instructions pasted into a message. Every answer also passes an output check before it is shown or spoken, and a grounding check that every name and number appears in the knowledge it cited.
 

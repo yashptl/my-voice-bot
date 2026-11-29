@@ -198,7 +198,6 @@ async function chatSetup(
     db?: "ok" | "refuse" | "throw" | "no-log" | "no-gaps" | "no-flags";
     sqlite?: ReturnType<typeof sqliteD1>;
     vars?: Partial<Env>;
-    ai?: unknown;
     turnsStarted?: number;
     expiresIn?: number;
     source?: "canary";
@@ -211,7 +210,7 @@ async function chatSetup(
     o.db === "throw" || (o.db === "no-log" && sql.includes("INTO turns")) || (o.db === "no-gaps" && sql.includes("INTO gaps")) ||
     (o.db === "no-flags" && sql.includes("INTO flags"));
   const env = {
-    AI: o.ai ?? {},
+    DEEPGRAM_API_KEY: "test-deepgram-key",
     ASSISTANT_MODE: "voice",
     ASSISTANT_DEMO: "1", // no MINIMAX_API_KEY: the scripted demo is explicit now
     LLM_PROFILE: "minimax-flash",
@@ -798,20 +797,27 @@ class FakeSocket {
 }
 
 describe("Conversation voice socket", () => {
-  /** The Durable Object's end of each WebSocketPair, and each Flux socket Workers AI opened. */
+  /** The Durable Object's end of each WebSocketPair, and each Flux socket Deepgram opened. */
   const servers: FakeSocket[] = [];
   const fluxes: FakeSocket[] = [];
-  const ai = {
-    async run() {
-      const flux = new FakeSocket();
-      fluxes.push(flux);
-      return { status: 101, webSocket: flux };
-    },
-  };
+  /** Each upgrade sent to Deepgram: its URL and headers. */
+  const upgrades: { url: string; headers: Record<string, string> }[] = [];
+  /** How Deepgram answers the next upgrades: accepted (a Flux socket), or refused with an HTTP status. */
+  let deepgramStatus = 101;
 
   beforeEach(() => {
     servers.length = 0;
     fluxes.length = 0;
+    upgrades.length = 0;
+    deepgramStatus = 101;
+    // connectWorker: the upgrade to Deepgram is a fetch that hands back the socket.
+    vi.stubGlobal("fetch", async (url: string, init: { headers: Record<string, string> }) => {
+      upgrades.push({ url, headers: init.headers });
+      if (deepgramStatus !== 101) return { status: deepgramStatus, webSocket: null, text: async () => '{"err_code":"X"}' };
+      const flux = new FakeSocket();
+      fluxes.push(flux);
+      return { status: 101, webSocket: flux };
+    });
     vi.stubGlobal(
       "WebSocketPair",
       class {
@@ -858,12 +864,12 @@ describe("Conversation voice socket", () => {
   const types = (socket: FakeSocket) => socket.events().map((e) => (e.type === "error" ? `error:${e.code}` : e.type));
 
   it("refuses a malformed, wrong or expired token at upgrade with 401, reserving nothing", async () => {
-    const h = await chatSetup({ ai });
+    const h = await chatSetup();
     const conversationId = parseToken(h.token)?.conversationId ?? "";
     for (const token of ["not-a-token", `${conversationId}.${"A".repeat(43)}`]) {
       expect((await h.conversation.fetch(upgrade(token))).status).toBe(401);
     }
-    const expired = await chatSetup({ ai, expiresIn: -1 });
+    const expired = await chatSetup({ expiresIn: -1 });
     expect((await expired.conversation.fetch(upgrade(expired.token))).status).toBe(401);
     expect(servers).toEqual([]);
     expect(fluxes).toEqual([]);
@@ -871,7 +877,7 @@ describe("Conversation voice socket", () => {
   });
 
   it("accepts a good token with 101, reserving the first 15 s block of the day's mic audio", async () => {
-    const h = await chatSetup({ ai });
+    const h = await chatSetup();
     const { res, socket } = await open(h);
     expect(res.status).toBe(101);
     expect(res.headers.get("Sec-WebSocket-Protocol")).toBe("assistant.v1");
@@ -884,7 +890,7 @@ describe("Conversation voice socket", () => {
     ["less than one reply's 500 spoken characters", { DAILY_TTS_CHARS: "400" }],
   ] as const) {
     it(`with ${what} left today: accepts, says voice_resting at once and closes 1008, opening nothing`, async () => {
-      const h = await chatSetup({ ai, vars });
+      const h = await chatSetup({ vars });
       const res = await h.conversation.fetch(upgrade(h.token));
       expect(res.status).toBe(101); // a browser hides a refused upgrade's status, so the socket says why
       const socket = servers.at(-1);
@@ -896,7 +902,7 @@ describe("Conversation voice socket", () => {
   }
 
   it("with the visitor's own seconds used up while everyone's remain: accepts, says voice_resting and closes 1008", async () => {
-    const h = await chatSetup({ ai, vars: { DAILY_VOICE_SECONDS_PER_IP: "10" } });
+    const h = await chatSetup({ vars: { DAILY_VOICE_SECONDS_PER_IP: "10" } });
     const res = await h.conversation.fetch(upgrade(h.token));
     expect(res.status).toBe(101);
     const socket = servers.at(-1);
@@ -919,7 +925,7 @@ describe("Conversation voice socket", () => {
 
     it("is raised when the first block is refused because the day's listening seconds are used up", async () => {
       const a = alerts();
-      const h = await chatSetup({ ai, vars: { ...a.vars, DAILY_VOICE_SECONDS: "10" } });
+      const h = await chatSetup({ vars: { ...a.vars, DAILY_VOICE_SECONDS: "10" } });
       await h.conversation.fetch(upgrade(h.token));
       await vi.waitFor(() => expect(a.sent.map((m) => m.subject)).toEqual(["Assistant alert: voice_resting"]));
       expect(a.sent[0]?.text).toContain("the day's listening seconds are used up");
@@ -927,7 +933,7 @@ describe("Conversation voice socket", () => {
 
     it("is raised when the day's spoken characters are used up", async () => {
       const a = alerts();
-      const h = await chatSetup({ ai, vars: { ...a.vars, DAILY_TTS_CHARS: "400" } });
+      const h = await chatSetup({ vars: { ...a.vars, DAILY_TTS_CHARS: "400" } });
       await h.conversation.fetch(upgrade(h.token));
       await vi.waitFor(() => expect(a.sent.map((m) => m.subject)).toEqual(["Assistant alert: voice_resting"]));
       expect(a.sent[0]?.text).toContain("the day's spoken characters are used up");
@@ -935,7 +941,7 @@ describe("Conversation voice socket", () => {
 
     it("is raised when a later reservation is refused during a conversation", async () => {
       const a = alerts();
-      const h = await chatSetup({ ai, vars: { ...a.vars, DAILY_TTS_CHARS: "500" } });
+      const h = await chatSetup({ vars: { ...a.vars, DAILY_TTS_CHARS: "500" } });
       const { socket, flux } = await open(h);
       await spend(h.db, "tts_chars", 1, 500, utcDay(Date.now())); // everyone else takes the last characters
       ask(flux, QUESTION);
@@ -945,7 +951,7 @@ describe("Conversation voice socket", () => {
 
     it("is not raised when only this visitor's own seconds are used up", async () => {
       const a = alerts();
-      const h = await chatSetup({ ai, vars: { ...a.vars, DAILY_VOICE_SECONDS_PER_IP: "10" } });
+      const h = await chatSetup({ vars: { ...a.vars, DAILY_VOICE_SECONDS_PER_IP: "10" } });
       await h.conversation.fetch(upgrade(h.token));
       await sleep(50);
       expect(a.sent).toEqual([]);
@@ -953,7 +959,7 @@ describe("Conversation voice socket", () => {
   });
 
   it("reserves the first block from the visitor too, and gives the unused part of both back on close", async () => {
-    const h = await chatSetup({ ai });
+    const h = await chatSetup();
     const { socket } = await open(h);
     expect(h.visitorCounts()).toEqual([15]);
     socket.emit("close");
@@ -963,7 +969,7 @@ describe("Conversation voice socket", () => {
   });
 
   it("replaces the old socket with a new one, closing the old with 4000 and giving back its audio", async () => {
-    const h = await chatSetup({ ai });
+    const h = await chatSetup();
     const first = await open(h);
     const second = await open(h);
     expect(first.socket.closed).toEqual({ code: 4000, reason: "replaced by a newer connection" });
@@ -975,7 +981,7 @@ describe("Conversation voice socket", () => {
   });
 
   it("closing the socket flushes the meter and gives back the unused mic audio", async () => {
-    const h = await chatSetup({ ai });
+    const h = await chatSetup();
     const { socket } = await open(h);
     for (let i = 0; i < 10; i++) socket.emit("message", { data: new ArrayBuffer(2560) }); // 0.8 s
     expect(h.data.get("meter")).toBeUndefined(); // saved every 5 s of audio, so not yet
@@ -985,14 +991,14 @@ describe("Conversation voice socket", () => {
   });
 
   it("closes the socket when the session expires", async () => {
-    const h = await chatSetup({ ai, expiresIn: 400 });
+    const h = await chatSetup({ expiresIn: 400 });
     const { socket } = await open(h);
     expect(socket.closed).toBeNull();
     await vi.waitFor(() => expect(socket.closed).toEqual({ code: 1000, reason: "session expired" }), { timeout: 2000 });
   });
 
   it("lets text and voice on one conversation take 30 turns between them, never more", async () => {
-    const h = await chatSetup({ ai, turnsStarted: 29 });
+    const h = await chatSetup({ turnsStarted: 29 });
     const { socket, flux } = await open(h);
     // A voice question and a text question at once: only one gets the conversation's last turn.
     ask(flux, QUESTION);
@@ -1009,7 +1015,7 @@ describe("Conversation voice socket", () => {
   });
 
   it("with the outage flag set: says resting, reason outage, and spends nothing", async () => {
-    const h = await chatSetup({ ai });
+    const h = await chatSetup();
     await setOutage(h.db, "llm_auth", 1000);
     const { socket, flux } = await open(h);
     ask(flux, QUESTION);
@@ -1019,26 +1025,69 @@ describe("Conversation voice socket", () => {
     expect(h.data.get("turnsStarted") ?? 0).toBe(0);
   });
 
+  it("opens Flux on Deepgram's own API with the key as a token and mip_opt_out=true", async () => {
+    const h = await chatSetup();
+    await open(h);
+    expect(upgrades).toHaveLength(1);
+    const url = new URL(upgrades[0]?.url ?? "");
+    expect(`${url.origin}${url.pathname}`).toBe("https://api.deepgram.com/v2/listen");
+    expect(url.searchParams.get("mip_opt_out")).toBe("true");
+    expect(upgrades[0]?.headers).toMatchObject({ Upgrade: "websocket", Authorization: "Token test-deepgram-key" });
+  });
+
   it("a speech recognition failure raises voice_failed with the reason code, and nothing the visitor said", async () => {
     const sent: { subject: string; text: string }[] = [];
     vi.spyOn(console, "error").mockImplementation(() => {});
-    const failing = {
-      async run() {
-        throw new Error("Flux WebSocket upgrade failed: HTTP 429");
-      },
-    };
+    deepgramStatus = 429;
     const vars = {
       ALERT_TO: "owner@example.test",
       ALERT_EMAIL: { send: async (m: { subject: string; text: string }) => void sent.push(m) },
     } as unknown as Partial<Env>;
-    const h = await chatSetup({ ai: failing, vars });
+    const h = await chatSetup({ vars });
     await h.conversation.fetch(upgrade(h.token));
     await vi.waitFor(() => expect(sent.map((m) => m.subject)).toEqual(["Assistant alert: voice_failed"]));
     expect(sent[0]?.text).toContain("stt_failed");
   });
 
+  for (const [status, reason] of [
+    [401, "stt_auth"],
+    [402, "stt_quota"],
+  ] as const) {
+    it(`Deepgram refusing with ${status} rests voice for everyone with one voice_outage email; text carries on`, async () => {
+      const sent: { subject: string; text: string }[] = [];
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      vi.spyOn(console, "info").mockImplementation(() => {});
+      deepgramStatus = status;
+      const vars = {
+        ALERT_TO: "owner@example.test",
+        ALERT_EMAIL: { send: async (m: { subject: string; text: string }) => void sent.push(m) },
+      } as unknown as Partial<Env>;
+      const sqlite = sqliteD1();
+      const h = await chatSetup({ vars, sqlite });
+      await h.conversation.fetch(upgrade(h.token));
+      const socket = servers.at(-1) as FakeSocket;
+      await vi.waitFor(() => expect(socket.closed).toEqual({ code: 1008, reason: "voice resting" }));
+      expect(types(socket)).toEqual(["error:voice_resting"]);
+      await vi.waitFor(() => expect(sent.map((m) => m.subject)).toEqual(["Assistant alert: voice_outage"]));
+      expect(sent[0]?.text).toContain(reason);
+      expect(await readOutage(h.db, "voice_outage")).toMatchObject({ reason, alerted: true });
+      expect(await readOutage(h.db)).toBeNull(); // the assistant itself does not rest
+
+      // Another visitor's socket: refused at upgrade, without asking Deepgram again or emailing again.
+      const other = await chatSetup({ vars, sqlite });
+      const before = upgrades.length;
+      await other.conversation.fetch(upgrade(other.token));
+      expect(servers.at(-1)?.events()).toEqual([{ type: "error", code: "voice_resting", message: expect.any(String) }]);
+      expect(servers.at(-1)?.closed).toEqual({ code: 1008, reason: "voice resting" });
+      expect(upgrades.length).toBe(before);
+      expect(await other.usedToday("voice_seconds")).toBe(0); // its first block was given back
+      expect(sent).toHaveLength(1);
+      expect((await h.conversation.fetch(chat(h.token))).status).toBe(200); // text still answers
+    });
+  }
+
   it("spends voice turns against the IP it upgraded from, together with that IP's text", async () => {
-    const h = await chatSetup({ ai, vars: { DAILY_TURNS_PER_IP: "1" } });
+    const h = await chatSetup({ vars: { DAILY_TURNS_PER_IP: "1" } });
     const { socket, flux } = await open(h);
     ask(flux, QUESTION);
     await vi.waitFor(() => expect(types(socket)).toContain("turn.end"), { timeout: 5000 });

@@ -46,6 +46,7 @@ function stateOn(storage: StateStorage, o: { maxTurns?: number; maxAudioSeconds?
 /** One socket: a VoiceLoop on the shared state, with fakes, recording what it sends. */
 function socket(state: ConversationState, requests: LlmRequest[] = []) {
   const out: ServerEvent[] = [];
+  const closes: { code: number; reason: string }[] = [];
   const stt = createFakeStt();
   const loop = new VoiceLoop({
     conversationId: "conv-1",
@@ -63,8 +64,9 @@ function socket(state: ConversationState, requests: LlmRequest[] = []) {
       if (!(e instanceof ArrayBuffer)) out.push(structuredClone(e));
     },
     now: () => Date.now(),
+    closeSocket: (code, reason) => void closes.push({ code, reason }),
   });
-  return { out, stt, loop };
+  return { out, closes, stt, loop };
 }
 
 async function ask(s: ReturnType<typeof socket>, question: string, turnIndex = 0): Promise<void> {
@@ -86,6 +88,18 @@ describe("ConversationState", () => {
     expect(results.filter(Boolean)).toHaveLength(30);
     expect(results.at(-1)).toBe(false);
     expect(state.turnsStarted).toBe(30);
+  });
+
+  it("turnsLeft counts down from maxTurns to 0 and comes back with undoTurn", () => {
+    const state = stateOn(memoryStorage(), { maxTurns: 2 });
+    expect(state.turnsLeft).toBe(2);
+    state.startTurn();
+    state.startTurn();
+    expect(state.turnsLeft).toBe(0);
+    state.startTurn(); // refused
+    expect(state.turnsLeft).toBe(0);
+    state.undoTurn();
+    expect(state.turnsLeft).toBe(1);
   });
 
   it("undoTurn gives back a turn that was refused, saved, and never below 0", async () => {
@@ -180,22 +194,28 @@ describe("ConversationState", () => {
 });
 
 describe("ConversationState shared by every socket of a conversation", () => {
-  it("refuses the 31st turn even when the turns are spread over two sockets", async () => {
+  it("refuses the 31st turn even when the turns are spread over sockets", async () => {
     const state = stateOn(memoryStorage());
     const first = socket(state);
     await first.loop.start();
-    for (let i = 0; i < 20; i++) await ask(first, `Question ${i}?`, i);
+    for (let i = 0; i < 8; i++) await ask(first, `Question ${i}?`, i);
     first.loop.close(); // the visitor reconnects
 
     const second = socket(state);
     await second.loop.start();
-    for (let i = 20; i < 31; i++) await ask(second, `Question ${i}?`, i - 20);
+    for (let i = 8; i < 23; i++) await ask(second, `Question ${i}?`, i - 8);
+    expect(second.closes).toEqual([{ code: 1000, reason: "reconnect" }]); // its 15 answers
+
+    const third = socket(state);
+    await third.loop.start();
+    for (let i = 23; i < 31; i++) await ask(third, `Question ${i}?`, i - 23);
 
     const started = (s: ReturnType<typeof socket>) => s.out.filter((e) => e.type === "turn.start").length;
-    expect([started(first), started(second)]).toEqual([20, 10]);
-    expect(second.out.filter((e) => e.type === "error")).toEqual([
+    expect([started(first), started(second), started(third)]).toEqual([8, 15, 7]);
+    expect(third.out.filter((e) => e.type === "error")).toEqual([
       { type: "error", code: "limit", message: expect.any(String) },
     ]);
+    expect(third.closes).toEqual([{ code: 1008, reason: "turn limit" }]);
   });
 
   it("keeps the audio meter across a reconnect: the total and the limit carry over", async () => {

@@ -51,5 +51,7 @@ Messages hand-over.
 
 The voice spike from Phase 0. It unmounts when you switch to Text, so no mic or socket stays open
 behind it. Recorded test questions live in `fixtures/` (see [fixtures/README.md](fixtures/README.md)).
-Voice under `npm run dev` needs `npx wrangler login` first, because speech-to-text runs on Workers AI
-even locally.
+Voice under `npm run dev` needs `DEEPGRAM_API_KEY` in `.dev.vars`, because speech-to-text runs on
+Deepgram's own API even locally (and bills that account's credit). Without it the session starts in
+text. After a connection's share of answers (15) the server closes it with the reason `reconnect`;
+the status line says so, and Connect continues the same conversation.

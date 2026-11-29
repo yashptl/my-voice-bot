@@ -79,9 +79,21 @@ export type VoiceState = "off" | "connecting" | "listening" | "thinking" | "spea
  * "idle": the server closed it after 120 s without audio. "mic_blocked": the mic was refused.
  * "mic_missing": there is no mic, or the page cannot use one. "mic": any other mic or worklet
  * failure. "listening": speech recognition failed. "resting": voice is resting for the day.
- * "limit": this conversation used its questions or audio.
+ * "limit": this conversation used its questions or audio. "reconnect": nothing is wrong; the
+ * connection took its share of answers, and talk() continues the conversation on a new one (the
+ * page can offer "tap to keep talking").
  */
-export type VoiceEnded = "connect" | "dropped" | "idle" | "mic_blocked" | "mic_missing" | "mic" | "listening" | "resting" | "limit";
+export type VoiceEnded =
+  | "connect"
+  | "dropped"
+  | "idle"
+  | "mic_blocked"
+  | "mic_missing"
+  | "mic"
+  | "listening"
+  | "resting"
+  | "limit"
+  | "reconnect";
 
 export interface VoiceSnapshot {
   state: VoiceState;
@@ -122,6 +134,7 @@ const RENEWED = "This conversation was renewed, so earlier questions won't be re
 const VOICE_RESTING = "Voice is resting for today. Answers continue as text.";
 const VOICE_FAILED = "Voice couldn't connect. You can keep typing.";
 const VOICE_DROPPED = "Voice disconnected. You can keep typing, or start voice again.";
+const VOICE_PAUSED = "Voice paused. Talk again to keep going; the conversation continues.";
 const LIMIT_REACHED = "This conversation is done.";
 const NO_MIC = "The microphone isn't available. You can keep typing.";
 
@@ -141,6 +154,7 @@ const INITIAL: AssistantSnapshot = {
 /** Why the server closed the voice socket, from the close code and reason (never the detail text). */
 function closeEnded(code?: number, reason?: string): VoiceEnded {
   if (code === 1000 && reason === VOICE_CLOSE.idle) return "idle";
+  if (code === 1000 && reason === VOICE_CLOSE.reconnect) return "reconnect";
   if (code === 1011 && reason === VOICE_CLOSE.speechRecognitionFailed) return "listening";
   if (code === 1008 && (reason === VOICE_CLOSE.turnLimit || reason === VOICE_CLOSE.audioLimit)) return "limit";
   return "dropped";
@@ -570,8 +584,9 @@ export class AssistantSession {
       this.setVoice({ state: "listening" });
       void this.goLive(voice);
     } else if (e.status === "closed") {
-      if (this.snap.voice.state === "connecting") this.endVoice(VOICE_FAILED, "connect");
-      else this.endVoice(VOICE_DROPPED, closeEnded(e.code, e.reason));
+      if (this.snap.voice.state === "connecting") return this.endVoice(VOICE_FAILED, "connect");
+      const ended = closeEnded(e.code, e.reason);
+      this.endVoice(ended === "reconnect" ? VOICE_PAUSED : VOICE_DROPPED, ended);
     }
   }
 
@@ -627,7 +642,7 @@ export class AssistantSession {
     this.voiceTurns.clear();
     if (!announce) return;
     if (current) {
-      const dropped = notice !== null && notice !== VOICE_RESTING;
+      const dropped = notice !== null && notice !== VOICE_RESTING && notice !== VOICE_PAUSED;
       this.patch(current, (m) =>
         m.pending ? (dropped ? { ...m, pending: false, error: m.error ?? "connection" } : { ...m, pending: false, stopped: true }) : m,
       );

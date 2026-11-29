@@ -1,19 +1,20 @@
 import WebSocket from "ws";
-import type { Connect, SocketLike } from "../ports/websocket";
+import { UpgradeRefused, type Connect, type SocketLike } from "../ports/websocket";
 
 const HANDSHAKE_TIMEOUT_MS = 10_000;
+
+const refused = (url: string, status: number, body = "") =>
+  new UpgradeRefused(status, `WebSocket upgrade to ${new URL(url).host} failed: HTTP ${status}${body ? ` ${body}` : ""}`);
 
 /**
  * Workers: an outbound WebSocket is a `fetch` with `Upgrade: websocket` (https URL), then `accept()`.
  * `binaryType` is set before `accept()` because it defaults to "blob" from compat date 2026-03-17.
+ * On Workers Free each call is one of the invocation's 50 external subrequests.
  */
 export const connectWorker: Connect = async (url, headers) => {
   const resp = await fetch(url.replace(/^ws(s?):/, "http$1:"), { headers: { Upgrade: "websocket", ...headers } });
   const ws = resp.webSocket;
-  if (!ws) {
-    const body = (await resp.text().catch(() => "")).slice(0, 200);
-    throw new Error(`WebSocket upgrade to ${new URL(url).host} failed: HTTP ${resp.status}${body ? ` ${body}` : ""}`);
-  }
+  if (!ws) throw refused(url, resp.status, (await resp.text().catch(() => "")).slice(0, 200));
   ws.binaryType = "arraybuffer";
   ws.accept();
   return ws;
@@ -59,6 +60,11 @@ export const connectNode: Connect = (url, headers) =>
     ws.once("open", () => {
       resolve(socket);
       setTimeout(release, 0);
+    });
+    // With a listener, ws leaves the refused request to us: reject with its status, then drop it.
+    ws.once("unexpected-response", (req, res) => {
+      reject(refused(url, res.statusCode ?? 0));
+      req.destroy();
     });
     ws.once("error", reject);
   });

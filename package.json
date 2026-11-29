@@ -24,6 +24,7 @@
     "knowledge:check": "tsx scripts/knowledge-build.ts --check",
     "probe:llm": "tsx probes/llm.ts",
     "probe:tts": "tsx probes/tts.ts",
+    "probe:stt": "tsx probes/stt.ts",
     "probe:redirect": "tsx probes/redirect.ts",
     "eval": "tsx evals/run.ts",
     "eval:judge": "tsx evals/judge-check.ts"

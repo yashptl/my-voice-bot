@@ -22,7 +22,8 @@ function layer(folder, regex, message) {
 }
 
 export default defineConfig([
-  globalIgnores(["dist/", "**/.wrangler/", "node_modules/", "probes/results/"]),
+  // .claude/: local agent worktrees, stale copies of the repo whose tsconfigs confuse the parser.
+  globalIgnores(["dist/", "**/.wrangler/", "node_modules/", "probes/results/", ".claude/"]),
   js.configs.recommended,
   tseslint.configs.recommended,
   {

@@ -79,6 +79,11 @@ export class ConversationState {
     return this.started;
   }
 
+  /** Questions the conversation may still ask, text and voice together. */
+  get turnsLeft(): number {
+    return Math.max(0, this.maxTurns - this.started);
+  }
+
   /** Seconds of mic audio accepted so far, all sockets together. */
   get audioSeconds(): number {
     return this.meter.seconds;

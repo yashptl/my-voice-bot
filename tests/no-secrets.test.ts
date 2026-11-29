@@ -15,8 +15,12 @@ import { describe, expect, it } from "vitest";
  */
 const ALLOWED_VALUES = new Set(["1x0000000000000000000000000000000AA", "local-test-only-not-a-secret", "1"]);
 
-/** MiniMax (`sk-…`, `sk-cp-…`, `sk-api-…`) and Anthropic (`sk-ant-…`) style keys. */
-const KEY_SHAPE = /\bsk-(?:ant-|cp-|api-)?[A-Za-z0-9_-]{32,}/;
+/**
+ * MiniMax (`sk-…`, `sk-cp-…`, `sk-api-…`) and Anthropic (`sk-ant-…`) style keys, and a Deepgram key
+ * (40 hex characters) where one would be written: after `Token ` or `DEEPGRAM_API_KEY=`. A bare 40-hex
+ * pattern would also match the commit hashes in evals/results.
+ */
+const KEY_SHAPE = /\bsk-(?:ant-|cp-|api-)?[A-Za-z0-9_-]{32,}|\b(?:Token |DEEPGRAM_API_KEY\s*[=:]\s*["']?)[0-9a-f]{40}\b/;
 
 describe("no secrets in the repo", () => {
   it(".dev.vars.example has no values except public test values", () => {
@@ -40,5 +44,12 @@ describe("no secrets in the repo", () => {
       }
     });
     expect(hits, "these files contain something shaped like an API key").toEqual([]);
+  });
+
+  it("recognises a Deepgram key where one would be written", () => {
+    const key = "0123456789abcdef0123456789abcdef01234567";
+    expect(KEY_SHAPE.test(`Authorization: Token ${key}`)).toBe(true);
+    expect(KEY_SHAPE.test(`DEEPGRAM_API_KEY=${key}`)).toBe(true);
+    expect(KEY_SHAPE.test(`commit ${key}`)).toBe(false);
   });
 });

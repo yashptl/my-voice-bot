@@ -6,6 +6,7 @@ import { buildStable, promptHash } from "../core/prompt";
 import { PRESSED_ANSWER } from "../core/rules";
 import type { Bundle } from "../knowledge/types";
 import { LlmError, type LlmPort } from "../ports/llm";
+import { SttError } from "../ports/stt";
 import type { TtsPort } from "../ports/tts";
 import { decodeAudioFrame, VOICE_FORMAT } from "../protocol/audio";
 import type { ServerEvent } from "../protocol/events";
@@ -13,7 +14,7 @@ import type { TurnRecord } from "../protocol/turn-record";
 import { ConversationState } from "./conversation-state";
 import type { Gap } from "./gap-log";
 import type { TurnSpend, VoiceUnit } from "./ledger";
-import { VoiceLoop, type VoiceLedger } from "./voice-loop";
+import { MAX_ANSWERS_PER_SOCKET, MAX_STT_SESSIONS, VoiceLoop, type VoiceLedger } from "./voice-loop";
 
 const bundle: Bundle = {
   version: "0123456789ab",
@@ -281,12 +282,10 @@ describe("VoiceLoop start", () => {
     expect(h.closes).toHaveLength(1);
   });
 
-  it("a Flux error on an open session (e.g. its idle KeepAlive error) only drops the session", async () => {
-    // Seen live: after ~5 s without audio, Workers AI sends Flux a `KeepAlive` that Flux rejects with a
-    // fatal UNPARSABLE_CLIENT_MESSAGE error, then closes.
+  it("a Flux error on an open session (e.g. Deepgram's idle close) only drops the session", async () => {
     const h = setup();
     await h.loop.start();
-    h.stt.fail(new Error("Flux error UNPARSABLE_CLIENT_MESSAGE: unknown variant `KeepAlive`"));
+    h.stt.fail(new Error("Flux error INACTIVE_CLIENT: The client did not receive a websocket Ping message in the last 60 seconds"));
     h.stt.drop();
     expect(h.stt.closed).toBe(true);
     h.loop.onAudio(new ArrayBuffer(2560));
@@ -295,24 +294,21 @@ describe("VoiceLoop start", () => {
     expect(h.stt.frames).toHaveLength(1);
     expect(kinds(h.out)).toEqual(["ready", "state:listening", "stt", "stt"]);
     expect(h.closes).toEqual([]);
-    // Known Workers AI behaviour, so info that says so, not an error.
-    expect(h.logs).toEqual([expect.stringMatching(/^info: stt session 1 closed by Workers AI after/)]);
+    // Deepgram's routine idle close, so info that says so, not an error.
+    expect(h.logs).toEqual([expect.stringMatching(/^info: stt session 1 closed by Deepgram after/)]);
   });
 
-  describe("logging the Workers AI KeepAlive close", () => {
-    // The error as Flux sent it in Yash's first real voice session (flux-stt.ts formats it).
-    const KEEPALIVE =
-      "Flux error UNPARSABLE_CLIENT_MESSAGE: Could not deserialize last text message: unknown variant `KeepAlive`, " +
-      "expected `CloseStream` or `Configure` at line 1 column 19";
+  describe("logging Deepgram's idle close", () => {
+    // The error frame Deepgram sent in `npm run probe:stt`, about 60 s after the last audio (flux-stt.ts formats it).
+    const IDLE = "Flux error INACTIVE_CLIENT: The client did not receive a websocket Ping message in the last 60 seconds";
 
-    it("says Workers AI closed it after so long without audio, at info, when no audio was ever sent", async () => {
+    it("says Deepgram closed it after so long without audio, at info, when no audio was ever sent", async () => {
       const h = setup();
       await h.loop.start();
-      await vi.advanceTimersByTimeAsync(4924);
-      h.stt.fail(new Error(KEEPALIVE));
+      await vi.advanceTimersByTimeAsync(60_150);
+      h.stt.fail(new Error(IDLE));
       expect(h.logs).toEqual([
-        "info: stt session 1 closed by Workers AI after 4.9 s without audio (known KeepAlive behaviour); " +
-          "it reopens on the next audio frame",
+        "info: stt session 1 closed by Deepgram after 60.1 s without audio (its idle close); it reopens on the next audio frame",
       ]);
     });
 
@@ -322,11 +318,11 @@ describe("VoiceLoop start", () => {
       h.loop.onAudio(new ArrayBuffer(2560));
       await vi.advanceTimersByTimeAsync(3000);
       h.loop.onAudio(new ArrayBuffer(2560));
-      await vi.advanceTimersByTimeAsync(5160);
-      h.stt.fail(new Error(KEEPALIVE));
-      expect(h.logs).toEqual([expect.stringMatching(/^info: stt session 1 closed by Workers AI after 5\.2 s without audio \(known/)]);
+      await vi.advanceTimersByTimeAsync(60_200);
+      h.stt.fail(new Error(IDLE));
+      expect(h.logs).toEqual([expect.stringMatching(/^info: stt session 1 closed by Deepgram after 60\.2 s without audio \(its/)]);
       // The client still gets the raw numbers.
-      expect(of(h.out, "stt")).toEqual([{ type: "stt", status: "closed", session: 1, openForMs: 8160, idleMs: 5160 }]);
+      expect(of(h.out, "stt")).toEqual([{ type: "stt", status: "closed", session: 1, openForMs: 63_200, idleMs: 60_200 }]);
     });
 
     it("still warns about any other Flux error on an open session", async () => {
@@ -365,17 +361,40 @@ describe("VoiceLoop start", () => {
     expect(of(h.out, "stt")).toEqual([{ type: "stt", status: "closed", session: 1, openForMs: 5000, idleMs: null }]);
   });
 
-  it("gives up after 60 STT sessions, so a failing provider cannot loop forever", async () => {
+  it(`opens at most ${MAX_STT_SESSIONS} Deepgram sessions per socket, then closes normally with reconnect, not an error`, async () => {
+    expect(MAX_STT_SESSIONS).toBe(5);
     const h = setup();
     await h.loop.start();
-    for (let i = 0; i < 60; i++) {
+    for (let i = 0; i < 10; i++) {
       h.stt.drop();
       h.loop.onAudio(new ArrayBuffer(2560));
       await vi.advanceTimersByTimeAsync(100);
     }
-    expect(h.stt.opens).toBe(60);
-    expect(of(h.out, "error").map((e) => e.code)).toEqual(["provider"]);
-    expect(h.closes).toHaveLength(1);
+    expect(h.stt.opens).toBe(5);
+    expect(of(h.out, "error")).toEqual([]);
+    expect(h.closes).toEqual([{ code: 1000, reason: "reconnect" }]);
+    expect(h.voiceFailures).toEqual([]);
+  });
+
+  it("past the session limit with an answer running, lets it finish before closing with reconnect", async () => {
+    const h = setup({ tokenMs: 20 });
+    await h.loop.start();
+    for (let i = 1; i < MAX_STT_SESSIONS; i++) {
+      h.stt.drop();
+      h.loop.onAudio(new ArrayBuffer(2560));
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    await ask(h, QUESTION);
+    await vi.advanceTimersByTimeAsync(40);
+    h.stt.drop();
+    h.loop.onAudio(new ArrayBuffer(2560)); // would open a 6th
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.closes).toEqual([]);
+    await vi.runAllTimersAsync();
+    expect(records(h.out)).toHaveLength(1);
+    expect(records(h.out)[0]?.interrupted).toBe(false);
+    expect(kinds(h.out).at(-1)).toBe("turn.end");
+    expect(h.closes).toEqual([{ code: 1000, reason: "reconnect" }]);
   });
 });
 
@@ -729,7 +748,7 @@ describe("VoiceLoop failed answers", () => {
     expect(of(h.out, "error")).toEqual([expect.objectContaining({ code: "resting", reason: "outage" })]);
     expect(records(h.out)).toMatchObject([{ error: "llm_auth", interrupted: false }]);
     // The record is written first, then the conversation ends like a refused turn: the socket and mic do not stay open.
-    expect(kinds(h.out).slice(-3)).toEqual(["error:resting", "turn.end", "state:listening"]);
+    expect(kinds(h.out).slice(-2)).toEqual(["error:resting", "turn.end"]);
     expect(h.closes).toEqual([{ code: 1008, reason: "resting" }]);
   });
 });
@@ -865,15 +884,8 @@ describe("VoiceLoop limits", () => {
     expect(h.stt.closed).toBe(true);
   });
 
-  it("defaults maxTurns to 30", async () => {
-    const h = setup();
-    await h.loop.start();
-    for (let i = 0; i < 31; i++) {
-      await ask(h, `Question ${i}?`, i);
-      await vi.runAllTimersAsync();
-    }
-    expect(of(h.out, "turn.start")).toHaveLength(30);
-    expect(of(h.out, "error").map((e) => e.code)).toEqual(["limit"]);
+  it("defaults maxTurns to 30 (spread over sockets: see conversation-state.test.ts)", () => {
+    expect(setup().state.turnsLeft).toBe(30);
   });
 
   it("drops frames sent faster than real time, with one protocol error, and counts them in the record", async () => {
@@ -917,6 +929,156 @@ describe("VoiceLoop limits", () => {
     h.loop.onAudio(new ArrayBuffer(2560));
     h.stt.emit({ type: "end", transcript: "late", turnIndex: 1 });
     expect(h.out.slice(cut)).toEqual([]);
+  });
+});
+
+describe("VoiceLoop answers per socket", () => {
+  /** Asks `n` questions, numbered from `from`, each answered to the end. */
+  async function answer(h: H, n: number, from = 0): Promise<void> {
+    for (let i = from; i < from + n; i++) {
+      await ask(h, `Question ${i}?`, i);
+      await vi.runAllTimersAsync();
+    }
+  }
+
+  it(`closes normally with reconnect once the ${MAX_ANSWERS_PER_SOCKET}th answer has finished`, async () => {
+    expect(MAX_ANSWERS_PER_SOCKET).toBe(15);
+    const h = setup();
+    await h.loop.start();
+    await answer(h, 14);
+    expect(h.closes).toEqual([]);
+    await answer(h, 1, 14);
+    expect(records(h.out)).toHaveLength(15);
+    expect(records(h.out).every((r) => !r.interrupted && r.error === null)).toBe(true);
+    expect(kinds(h.out).at(-1)).toBe("turn.end"); // whole, then closed: no error, no listening
+    expect(of(h.out, "error")).toEqual([]);
+    expect(h.closes).toEqual([{ code: 1000, reason: "reconnect" }]);
+    expect(h.stt.closed).toBe(true);
+    expect(h.state.turnsLeft).toBe(15); // a new socket continues the conversation
+    expect(h.logs).toContain("info: closing the voice socket with reconnect: 15 of 15 answers, 1 of 5 speech recognition sessions");
+  });
+
+  it("never cuts the last answer short: a question asked during it is not started", async () => {
+    const h = setup({ tokenMs: 20 });
+    await h.loop.start();
+    await answer(h, 14);
+    await ask(h, "Question 14?", 14);
+    await vi.advanceTimersByTimeAsync(30); // the 15th is streaming
+    await ask(h, "One more?", 15);
+    await vi.runAllTimersAsync();
+    expect(of(h.out, "turn.start")).toHaveLength(15);
+    expect(records(h.out).at(-1)?.interrupted).toBe(false);
+    expect(h.state.turnsStarted).toBe(15);
+    expect(h.closes).toEqual([{ code: 1000, reason: "reconnect" }]);
+  });
+
+  it("closes with reconnect as soon as the visitor interrupts the last answer", async () => {
+    const h = setup({ tokenMs: 20 });
+    await h.loop.start();
+    await answer(h, 14);
+    await ask(h, "Question 14?", 14);
+    await vi.advanceTimersByTimeAsync(30);
+    const turnId = of(h.out, "turn.start").at(-1)?.turnId ?? "";
+    h.loop.onMessage({ type: "interrupt", turnId, lastHeardSentenceId: null });
+    expect(records(h.out).at(-1)?.interrupted).toBe(true);
+    expect(h.closes).toEqual([{ code: 1000, reason: "reconnect" }]);
+  });
+
+  it("the answer a new question cuts short does not close the socket; it closes after the new one", async () => {
+    const h = setup({ tokenMs: 20 });
+    await h.loop.start();
+    await answer(h, 13);
+    await ask(h, "Question 13?", 13);
+    await vi.advanceTimersByTimeAsync(30);
+    await ask(h, "Question 14?", 14); // cuts the 14th short and starts the 15th
+    expect(h.closes).toEqual([]);
+    await vi.runAllTimersAsync();
+    expect(records(h.out).map((r) => r.interrupted).slice(-2)).toEqual([true, false]);
+    expect(h.closes).toEqual([{ code: 1000, reason: "reconnect" }]);
+  });
+
+  it("closes with the turn limit instead when the conversation has no questions left", async () => {
+    const h = setup({ maxTurns: 15 });
+    await h.loop.start();
+    await answer(h, 15);
+    expect(kinds(h.out).slice(-2)).toEqual(["turn.end", "error:limit"]);
+    expect(h.closes).toEqual([{ code: 1008, reason: "turn limit" }]);
+  });
+
+  it("voice resting wins over reconnect when both are due", async () => {
+    let speechReservations = 0;
+    const { ledger } = fakeLedger({
+      reserve: async (unit) => (unit === "tts_chars" && ++speechReservations === 15 ? null : DAY),
+    });
+    const h = setup({ ledger, audioReserved: { day: DAY, seconds: 15 } });
+    await h.loop.start();
+    await answer(h, 15);
+    expect(kinds(h.out).slice(-2)).toEqual(["turn.end", "error:voice_resting"]);
+    expect(h.closes).toEqual([{ code: 1008, reason: "voice resting" }]);
+  });
+
+  it("an outage on the last answer ends the conversation as resting, as on any answer", async () => {
+    let calls = 0;
+    const inner = createFakeLlm({ reply: () => REPLY, tokenMs: 0 });
+    const llm: LlmPort = {
+      id: inner.id,
+      model: inner.model,
+      stream(req, signal) {
+        if (++calls === 15) throw new LlmError("quota", "used up", { status: 402 });
+        return inner.stream(req, signal);
+      },
+    };
+    const h = setup({ llm });
+    await h.loop.start();
+    await answer(h, 15);
+    expect(records(h.out).at(-1)?.error).toBe("llm_quota");
+    expect(h.closes).toEqual([{ code: 1008, reason: "resting" }]);
+  });
+});
+
+describe("VoiceLoop Deepgram refusing the key or credit", () => {
+  for (const [kind, failure, status] of [
+    ["auth", "stt_auth", 401],
+    ["quota", "stt_quota", 402],
+  ] as const) {
+    it(`at start (HTTP ${status}): voice rests, voice_resting and close 1008, and the owner hears ${failure}`, async () => {
+      const h = setup();
+      h.stt.failOpens = new SttError(kind, `Deepgram refused the Flux connection: HTTP ${status}`, { status });
+      await h.loop.start();
+      expect(kinds(h.out)).toEqual(["error:voice_resting"]);
+      expect(h.closes).toEqual([{ code: 1008, reason: "voice resting" }]);
+      expect(h.voiceFailures).toEqual([failure]);
+      expect(h.logs).toContain(`error: stt failed: Deepgram refused the Flux connection: HTTP ${status}`);
+    });
+  }
+
+  it("on a reopen during an answer: the answer finishes, then voice rests, opening nothing more", async () => {
+    const h = setup({ tokenMs: 20 });
+    await h.loop.start();
+    await ask(h, QUESTION);
+    await vi.advanceTimersByTimeAsync(30);
+    h.stt.drop();
+    h.stt.failOpens = new SttError("quota", "Deepgram refused the Flux connection: HTTP 402", { status: 402 });
+    h.loop.onAudio(new ArrayBuffer(2560));
+    await vi.advanceTimersByTimeAsync(0);
+    h.loop.onAudio(new ArrayBuffer(2560));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.closes).toEqual([]);
+    expect(h.stt.opens).toBe(2);
+    await vi.runAllTimersAsync();
+    expect(records(h.out)).toMatchObject([{ interrupted: false, error: null }]);
+    expect(kinds(h.out).slice(-2)).toEqual(["turn.end", "error:voice_resting"]);
+    expect(h.closes).toEqual([{ code: 1008, reason: "voice resting" }]);
+    expect(h.voiceFailures).toEqual(["stt_quota"]);
+  });
+
+  it("a rate limit or an outage at Deepgram stays an ordinary failure the visitor can retry", async () => {
+    const h = setup();
+    h.stt.failOpens = new SttError("rate_limit", "Deepgram refused the Flux connection: HTTP 429", { status: 429 });
+    await h.loop.start();
+    expect(kinds(h.out)).toEqual(["error:provider"]);
+    expect(h.closes).toEqual([{ code: 1011, reason: "speech recognition failed" }]);
+    expect(h.voiceFailures).toEqual(["stt_failed"]);
   });
 });
 

@@ -1,4 +1,5 @@
 import { LlmError } from "../ports/llm";
+import { SttError } from "../ports/stt";
 
 export interface TurnFailure {
   /** For TurnRecord.error. */
@@ -13,6 +14,19 @@ export interface TurnFailure {
 
 /** Record errors that mean the provider will keep failing until someone acts. */
 export const OUTAGE_ERRORS: ReadonlySet<string> = new Set(["llm_auth", "llm_quota"]);
+
+/**
+ * Speech recognition failures that mean Deepgram will keep refusing until someone acts: its key is
+ * refused, or the credit is used up. Voice rests for everyone; text carries on.
+ */
+export const VOICE_OUTAGE_ERRORS: ReadonlySet<string> = new Set(["stt_auth", "stt_quota"]);
+
+/** What a failure to open speech recognition means, for the owner's alert: a refused key, used-up credit, or anything else. */
+export function sttFailure(err: unknown): "stt_auth" | "stt_quota" | "stt_failed" {
+  if (err instanceof SttError && err.kind === "auth") return "stt_auth";
+  if (err instanceof SttError && err.kind === "quota") return "stt_quota";
+  return "stt_failed";
+}
 
 const FAILED = "The assistant could not finish that answer. Please try again.";
 const RESTING = "The assistant is resting for now. Messages is the best way to reach Yash.";

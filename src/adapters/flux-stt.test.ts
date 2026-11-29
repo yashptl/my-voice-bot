@@ -1,28 +1,18 @@
 import { describe, expect, it } from "vitest";
-import type { SttEvent } from "../ports/stt";
+import { SttError, type SttEvent } from "../ports/stt";
+import { UpgradeRefused, type Connect } from "../ports/websocket";
 import { createFakeStt } from "./fake-stt";
 import { createFluxStt } from "./flux-stt";
 
 type Listener = (e: unknown) => void;
 type EventType = "message" | "close" | "error";
 
-/** The Workers WebSocket that `env.AI.run(..., { websocket: true })` hands back, faked. */
+/** The socket a Connect hands back, faked. */
 class FakeFluxSocket {
   log: string[] = [];
   sent: unknown[] = [];
-  private bt = "blob";
   private fns: Record<EventType, Listener[]> = { message: [], close: [], error: [] };
 
-  get binaryType(): string {
-    return this.bt;
-  }
-  set binaryType(v: string) {
-    this.log.push(`binaryType=${v}`);
-    this.bt = v;
-  }
-  accept(): void {
-    this.log.push("accept");
-  }
   send(data: unknown): void {
     this.sent.push(data);
   }
@@ -40,16 +30,15 @@ class FakeFluxSocket {
   }
 }
 
-function fakeAi(response: { status: number; webSocket: FakeFluxSocket | null; body?: string } | Error) {
-  const calls: { model: string; inputs: Record<string, unknown>; options: unknown }[] = [];
-  const ai = {
-    async run(model: string, inputs: Record<string, unknown>, options: unknown) {
-      calls.push({ model, inputs, options });
-      if (response instanceof Error) throw response;
-      return { status: response.status, webSocket: response.webSocket, text: async () => response.body ?? "" };
-    },
+/** A Connect that records each call and opens `socket`, or rejects with `failure`. */
+function fakeConnect(o: { socket?: FakeFluxSocket; failure?: Error } = {}) {
+  const calls: { url: URL; headers: Record<string, string> }[] = [];
+  const connect: Connect = async (url, headers) => {
+    calls.push({ url: new URL(url), headers });
+    if (o.failure) throw o.failure;
+    return o.socket ?? new FakeFluxSocket();
   };
-  return { ai: ai as unknown as Ai, calls };
+  return { connect, calls };
 }
 
 function recorder() {
@@ -73,36 +62,46 @@ function recorder() {
   };
 }
 
+/** An adapter on a fresh fake socket, opened; returns both. */
+async function opened(keyterms: string[] = []) {
+  const socket = new FakeFluxSocket();
+  const rec = recorder();
+  const session = await createFluxStt({ apiKey: "test-key", connect: fakeConnect({ socket }).connect }).open(rec.opts(keyterms));
+  return { socket, rec, session };
+}
+
 describe("createFluxStt", () => {
-  it("opens @cf/deepgram/flux over a WebSocket with the planned inputs", async () => {
-    const socket = new FakeFluxSocket();
-    const { ai, calls } = fakeAi({ status: 101, webSocket: socket });
-    const stt = createFluxStt({ ai });
+  it("opens Deepgram's Flux endpoint with the token header and the planned query parameters", async () => {
+    const { connect, calls } = fakeConnect();
+    const stt = createFluxStt({ apiKey: "test-key", connect });
     expect(stt.id).toBe("flux");
     await stt.open(recorder().opts(["Yash", "Magenta Connect"]));
-    expect(calls).toEqual([
-      {
-        model: "@cf/deepgram/flux",
-        inputs: {
-          encoding: "linear16",
-          sample_rate: "16000",
-          eot_threshold: "0.7",
-          eager_eot_threshold: "0.5",
-          eot_timeout_ms: "5000",
-          keyterm: ["Yash", "Magenta Connect"],
-          mip_opt_out: "true",
-        },
-        options: { websocket: true },
-      },
+    expect(calls).toHaveLength(1);
+    const { url, headers } = calls[0] as (typeof calls)[number];
+    expect(`${url.origin}${url.pathname}`).toBe("wss://api.deepgram.com/v2/listen");
+    expect(headers).toEqual({ Authorization: "Token test-key" });
+    expect([...url.searchParams]).toEqual([
+      ["model", "flux-general-en"],
+      ["encoding", "linear16"],
+      ["sample_rate", "16000"],
+      ["eot_threshold", "0.7"],
+      ["eager_eot_threshold", "0.5"],
+      ["eot_timeout_ms", "5000"],
+      ["mip_opt_out", "true"],
+      ["keyterm", "Yash"],
+      ["keyterm", "Magenta Connect"],
     ]);
+    // One keyterm parameter per term, a multi-word term joined with "+", never commas.
+    expect(url.search).toContain("keyterm=Yash&keyterm=Magenta+Connect");
   });
 
-  it("takes threshold overrides and leaves keyterm out when there are none", async () => {
-    const { ai, calls } = fakeAi({ status: 101, webSocket: new FakeFluxSocket() });
-    await createFluxStt({ ai, eotThreshold: "0.8", eagerEotThreshold: "0.4", eotTimeoutMs: "3000" }).open(
+  it("takes threshold overrides and leaves keyterm out when there are none, keeping mip_opt_out", async () => {
+    const { connect, calls } = fakeConnect();
+    await createFluxStt({ apiKey: "k", connect, eotThreshold: "0.8", eagerEotThreshold: "0.4", eotTimeoutMs: "3000" }).open(
       recorder().opts([]),
     );
-    expect(calls[0]?.inputs).toEqual({
+    expect(Object.fromEntries(calls[0]?.url.searchParams ?? [])).toEqual({
+      model: "flux-general-en",
       encoding: "linear16",
       sample_rate: "16000",
       eot_threshold: "0.8",
@@ -112,15 +111,8 @@ describe("createFluxStt", () => {
     });
   });
 
-  it("sets binaryType to arraybuffer before accept()", async () => {
-    const socket = new FakeFluxSocket();
-    await createFluxStt({ ai: fakeAi({ status: 101, webSocket: socket }).ai }).open(recorder().opts());
-    expect(socket.log).toEqual(["binaryType=arraybuffer", "accept"]);
-  });
-
   it("sends audio frames through unchanged", async () => {
-    const socket = new FakeFluxSocket();
-    const session = await createFluxStt({ ai: fakeAi({ status: 101, webSocket: socket }).ai }).open(recorder().opts());
+    const { socket, session } = await opened();
     const a = new Uint8Array([1, 2, 3, 4]).buffer;
     const b = new ArrayBuffer(2560);
     session.send(a);
@@ -130,16 +122,26 @@ describe("createFluxStt", () => {
     expect(socket.sent[1]).toBe(b);
   });
 
-  it("maps turn events to SttEvents", async () => {
-    const socket = new FakeFluxSocket();
-    const rec = recorder();
-    await createFluxStt({ ai: fakeAi({ status: 101, webSocket: socket }).ai }).open(rec.opts());
-    socket.push({ event: "StartOfTurn", transcript: "Where", turn_index: 0, words: [] });
-    socket.push({ type: "TurnInfo", event: "Update", transcript: "Where does", turn_index: 0 });
-    socket.push({ event: "EagerEndOfTurn", transcript: "Where does Yash work?", turn_index: 0 });
-    socket.push({ event: "TurnResumed", transcript: "Where does Yash work", turn_index: 0 });
-    socket.push({ event: "EndOfTurn", transcript: "hi", turn_index: 0 });
-    socket.push({ event: "EndOfTurn", transcript: "next", turn_index: 1, end_of_turn_confidence: 0.9 });
+  it("maps TurnInfo events to SttEvents", async () => {
+    const { socket, rec } = await opened();
+    const turn = (event: string, transcript: string, turn_index: number) => ({
+      type: "TurnInfo",
+      request_id: "r",
+      sequence_id: 1,
+      event,
+      turn_index,
+      audio_window_start: "0.0",
+      audio_window_end: "1.0",
+      transcript,
+      words: [],
+      end_of_turn_confidence: "0.5",
+    });
+    socket.push(turn("StartOfTurn", "Where", 0));
+    socket.push(turn("Update", "Where does", 0));
+    socket.push(turn("EagerEndOfTurn", "Where does Yash work?", 0));
+    socket.push(turn("TurnResumed", "Where does Yash work", 0));
+    socket.push({ ...turn("EndOfTurn", "hi", 0), trigger: "model" });
+    socket.push({ ...turn("EndOfTurn", "next", 1), trigger: "timeout" });
     expect(rec.events).toEqual([
       { type: "start", transcript: "Where", turnIndex: 0 },
       { type: "update", transcript: "Where does", turnIndex: 0 },
@@ -150,14 +152,13 @@ describe("createFluxStt", () => {
     ]);
   });
 
-  it("ignores other shapes: Connected, warnings, unknown events, bad JSON, binary frames", async () => {
-    const socket = new FakeFluxSocket();
-    const rec = recorder();
-    await createFluxStt({ ai: fakeAi({ status: 101, webSocket: socket }).ai }).open(rec.opts());
+  it("ignores other shapes: Connected, warnings, configure replies, unknown events, bad JSON, binary frames", async () => {
+    const { socket, rec } = await opened();
     socket.push({ type: "Connected", request_id: "r", sequence_id: 0 });
-    socket.push({ type: "Warning", code: "X", description: "y" });
-    socket.push({ event: "SomethingNew", transcript: "x", turn_index: 0 });
-    socket.push({ event: "EndOfTurn", transcript: 42, turn_index: 0 });
+    socket.push({ type: "Warning", request_id: "r", sequence_id: 1, code: "X", description: "y" });
+    socket.push({ type: "ConfigureSuccess", request_id: "r", sequence_id: 2, thresholds: {}, keyterms: [] });
+    socket.push({ type: "TurnInfo", event: "SomethingNew", transcript: "x", turn_index: 0 });
+    socket.push({ type: "TurnInfo", event: "EndOfTurn", transcript: 42, turn_index: 0 });
     socket.push("not json");
     socket.push("null");
     socket.emit("message", { data: new ArrayBuffer(8) });
@@ -166,63 +167,78 @@ describe("createFluxStt", () => {
   });
 
   it("tolerates a turn frame without transcript or turn_index", async () => {
-    const socket = new FakeFluxSocket();
-    const rec = recorder();
-    await createFluxStt({ ai: fakeAi({ status: 101, webSocket: socket }).ai }).open(rec.opts());
-    socket.push({ event: "EndOfTurn" });
+    const { socket, rec } = await opened();
+    socket.push({ type: "TurnInfo", event: "EndOfTurn" });
     expect(rec.events).toEqual([{ type: "end", transcript: "", turnIndex: 0 }]);
   });
 
-  it("reports a missing socket through onError with the status and body, and returns an inert session", async () => {
+  it.each([
+    [401, "auth"],
+    [403, "auth"],
+    [402, "quota"],
+    [429, "rate_limit"],
+    [500, "unavailable"],
+    [503, "unavailable"],
+    [400, "bad_request"],
+  ] as const)("reports a refused upgrade (HTTP %i) as an SttError of kind %s, and returns an inert session", async (status, kind) => {
     const rec = recorder();
-    const { ai } = fakeAi({ status: 429, webSocket: null, body: '{"errors":[{"message":"AiError: 3040: Capacity"}]}' });
-    const session = await createFluxStt({ ai }).open(rec.opts());
+    const failure = new UpgradeRefused(status, `WebSocket upgrade to api.deepgram.com failed: HTTP ${status} {"err_code":"X"}`);
+    const session = await createFluxStt({ apiKey: "k", connect: fakeConnect({ failure }).connect }).open(rec.opts());
     expect(rec.errors).toHaveLength(1);
-    expect(rec.errors[0]?.message).toContain("429");
-    expect(rec.errors[0]?.message).toContain("3040");
+    const err = rec.errors[0] as SttError;
+    expect(err).toBeInstanceOf(SttError);
+    expect([err.kind, err.status]).toEqual([kind, status]);
+    expect(err.message).toContain(`HTTP ${status}`);
     expect(() => session.send(new ArrayBuffer(4))).not.toThrow();
     expect(() => session.close()).not.toThrow();
   });
 
-  it("reports a failed ai.run through onError", async () => {
+  it("reports a connection that never reached Deepgram as an SttError of kind network", async () => {
     const rec = recorder();
-    await createFluxStt({ ai: fakeAi(new Error("network down")).ai }).open(rec.opts());
-    expect(rec.errors.map((e) => e.message)).toEqual([expect.stringContaining("network down")]);
+    await createFluxStt({ apiKey: "k", connect: fakeConnect({ failure: new Error("network down") }).connect }).open(rec.opts());
+    expect(rec.errors.map((e) => [e instanceof SttError && e.kind, e.message])).toEqual([["network", expect.stringContaining("network down")]]);
+  });
+
+  it("never puts the key in an error message", async () => {
+    const rec = recorder();
+    const failure = new UpgradeRefused(401, "WebSocket upgrade to api.deepgram.com failed: HTTP 401");
+    await createFluxStt({ apiKey: "secret-key-value", connect: fakeConnect({ failure }).connect }).open(rec.opts());
+    expect(rec.errors[0]?.message).not.toContain("secret-key-value");
   });
 
   it("reports a Flux fatal error frame through onError", async () => {
-    const socket = new FakeFluxSocket();
-    const rec = recorder();
-    await createFluxStt({ ai: fakeAi({ status: 101, webSocket: socket }).ai }).open(rec.opts());
+    const { socket, rec } = await opened();
     socket.push({ type: "Error", sequence_id: 3, code: "INTERNAL_SERVER_ERROR", description: "boom" });
     expect(rec.errors.map((e) => e.message)).toEqual([expect.stringContaining("INTERNAL_SERVER_ERROR")]);
   });
 
   it("calls onClose when Flux closes the socket, but not after close()", async () => {
-    const socket = new FakeFluxSocket();
-    const rec = recorder();
-    await createFluxStt({ ai: fakeAi({ status: 101, webSocket: socket }).ai }).open(rec.opts());
+    const { socket, rec } = await opened();
     socket.emit("close", { code: 1011 });
     socket.emit("close", { code: 1011 });
     expect(rec.closes).toBe(1);
 
-    const socket2 = new FakeFluxSocket();
-    const rec2 = recorder();
-    const session = await createFluxStt({ ai: fakeAi({ status: 101, webSocket: socket2 }).ai }).open(rec2.opts());
+    const second = await opened();
+    second.session.close();
+    second.socket.emit("close", { code: 1000 });
+    second.socket.push({ type: "TurnInfo", event: "EndOfTurn", transcript: "late", turn_index: 0 });
+    second.session.send(new ArrayBuffer(4));
+    expect(second.socket.log).toContain("close 1000");
+    expect(second.rec.closes).toBe(0);
+    expect(second.rec.events).toEqual([]);
+  });
+
+  it("close() sends CloseStream before closing the socket, and nothing after", async () => {
+    const { socket, session } = await opened();
     session.close();
-    socket2.emit("close", { code: 1000 });
-    socket2.push({ event: "EndOfTurn", transcript: "late", turn_index: 0 });
+    session.close();
     session.send(new ArrayBuffer(4));
-    expect(socket2.log).toContain("close 1000");
-    expect(rec2.closes).toBe(0);
-    expect(rec2.events).toEqual([]);
-    expect(socket2.sent).toEqual([]);
+    expect(socket.sent).toEqual(['{"type":"CloseStream"}']);
+    expect(socket.log).toEqual(["close 1000"]);
   });
 
   it("reports a socket error event through onError", async () => {
-    const socket = new FakeFluxSocket();
-    const rec = recorder();
-    await createFluxStt({ ai: fakeAi({ status: 101, webSocket: socket }).ai }).open(rec.opts());
+    const { socket, rec } = await opened();
     socket.emit("error", { message: "reset" });
     expect(rec.errors).toHaveLength(1);
   });

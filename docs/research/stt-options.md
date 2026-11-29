@@ -6,14 +6,33 @@ at the end). **UNVERIFIED** marks what no official page states.
 
 Update 2026-11-25: Yash launches on Workers Free with voice capped at 780 s of listening a day; staging's 8 spoken answers had no errors.
 
+Update 2026-11-28: speech-to-text moves to **Deepgram's own API** (`wss://api.deepgram.com/v2/listen`,
+`flux-general-en`), on the account's one-time $200 credit, with no Workers AI fallback. The same Flux
+model and turn events, so nothing else in the voice loop changes. Why:
+- It removes the first Free-plan blocker below: the 10,000-neuron allowance (about 857 s of Flux a
+  day, shared by production, staging and local dev) that forced the 780 s cap. The cap is now
+  1,800 s a day, at most about $0.23 of credit at $0.0077 a minute (Deepgram listed $0.0065 on
+  2026-11-28, about $0.20). $200 is about 26,000 to 30,000 minutes.
+- Workers Paid stays unneeded for now. The subrequest blocker is handled in the voice loop instead:
+  a socket closes with `reconnect` after 15 answers or 5 Deepgram sessions, and the client continues
+  on a new one. The Deepgram socket now counts as one of the 50 external subrequests (the Workers AI
+  binding did not).
+- A Flux session on the direct API stays open through about 60 s of silence (measured), where the
+  Workers AI proxy killed it after about 5 s with a `KeepAlive` Flux rejects; so sessions rarely
+  reopen between questions.
+- A bad key or used-up credit rests voice for everyone (the `voice_outage` flag) with one email,
+  and the hourly check clears it once Deepgram accepts a session again. Text carries on.
+- Data handling: Deepgram now receives the mic audio directly, opted out of its Model Improvement
+  Program on every request (`mip_opt_out=true`); see docs/decisions/0002-data-handling.md.
+
 ## Decision
 
-- **Keep Flux on Workers AI** (`@cf/deepgram/flux`) for speech-to-text.
-- **Move the account to Workers Paid ($5/month) before the assistant goes live.** On Workers Free
-  the voice mode breaks in three ways (below); swapping the speech-to-text vendor fixes only one.
-  Local development works on Free.
-- **Plan B for speech-to-text:** Deepgram's own API runs the same Flux model with a one-time $200
-  credit. Use it if the account must stay on Free, or when Hindi is needed (`flux-general-multi`).
+- **Flux on Deepgram's own API** for speech-to-text (decided 2026-11-28, above). Until then: Flux on
+  Workers AI (`@cf/deepgram/flux`).
+- **Workers Paid ($5/month) is no longer needed to launch.** The Workers AI allowance is gone with
+  the move, and the subrequest limit is met by reconnecting every 15 answers. The CPU question below
+  stays open; text has run on Free since 2026-11-25 without hitting it.
+- **Hindi**, when needed, is the same API with `flux-general-multi` and `language_hint`.
 
 ## What Flux does, and why not MiniMax
 
@@ -46,8 +65,8 @@ Ranked by: good enough for a recruiter demo, then free, then cheap, then conveni
 
 | Option | Free allowance | Price after | Live audio + end of turn | Hindi | Convenience | Verdict |
 |---|---|---|---|---|---|---|
-| **Flux on Workers AI** (current) | ~14.3 min/day, recurring | $0.0077/min, Paid only | Yes; model-based, ~0.2 s measured | No | Already running; no key; one bill | **Keep** |
-| **Deepgram Flux, direct API** | $200 one-time, no card, never expires (~26,000 min) | $0.0077 (en), $0.0078 (multi) | Yes; same model | Yes | New account, key and adapter | **Plan B** |
+| **Flux on Workers AI** (until 2026-11-28) | ~14.3 min/day, recurring | $0.0077/min, Paid only | Yes; model-based, ~0.2 s measured | No | No key; one bill | Replaced |
+| **Deepgram Flux, direct API** (current) | $200 one-time, no card, never expires (~26,000 min) | $0.0077 (en; $0.0065 listed 2026-11-28), $0.0078 (multi) | Yes; same model | Yes | Own account, key and adapter | **Chosen 2026-11-28** |
 | **Workers AI Whisper-turbo + smart-turn-v2 + browser voice detector** | ~129 min/day, recurring | ~$0.00085/min | No live stream (one request per utterance); model end of turn after a pause | Yes | Same account, three new parts, no live captions; est. 0.5–1.2 s after speech (**UNVERIFIED**) | Only if we must be strictly $0 |
 | **Soniox stt-rt** | None (free credits ended Oct 2025) | $0.002/min | Yes; model-based ("semantic endpointing") | Yes | New vendor and adapter | Cheapest paid option; use if volume grows |
 | **AssemblyAI Universal-Streaming** | $50 one-time, no card | $0.0025/min; $0.0075 for the model with Hindi | Yes; model-based, but waits ≥400 ms of silence by default | Pro model only | New vendor; bills idle connection time | Free credit can't opt out of training |
@@ -121,7 +140,10 @@ subrequests rise to 10,000 per invocation, and Durable Object CPU is 30 s by def
 - Whisper and smart-turn latency when called from a Durable Object.
 - Moonshine's speed in a phone browser.
 - Whether AssemblyAI's credit expires.
-- Whether Deepgram's direct event format matches Workers AI's.
+- Whether Deepgram's direct event format matches Workers AI's. Answered 2026-11-28: the same
+  `TurnInfo` fields, plus a `type` on every message and a `trigger` on EndOfTurn
+  (docs/research/vendor-apis.md).
+- Whether a Flux session opened from a Worker also lasts about 60 s without audio, as it did from Node.
 
 ## Sources
 
@@ -144,6 +166,8 @@ MiniMax:
 
 Deepgram:
 - [Pricing](https://deepgram.com/pricing)
+- [Flux API reference](https://developers.deepgram.com/reference/speech-to-text/listen-flux)
+- [Changelog 2026-03-05 (MIP opt-out, no rate change)](https://developers.deepgram.com/changelog/2026/3/5)
 - [Your data](https://developers.deepgram.com/trust-security/your-data)
 - [Models and languages](https://developers.deepgram.com/docs/models-languages-overview)
 

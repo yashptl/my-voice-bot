@@ -29,4 +29,18 @@ describe("the outage flag", () => {
     expect(await clearOutage(db)).toBe(false);
     expect(await readOutage(db)).toBeNull();
   });
+
+  it("keeps the voice outage apart from the assistant's: setting, alerting or clearing one leaves the other", async () => {
+    const db = sqliteD1();
+    expect(await setOutage(db, "stt_quota", 1000, "voice_outage")).toBe(true);
+    expect(await readOutage(db)).toBeNull();
+    expect(await readOutage(db, "voice_outage")).toEqual({ reason: "stt_quota", setAt: 1000, alerted: false });
+    await setOutage(db, "llm_auth", 2000);
+    await markOutageAlerted(db, 2500, "voice_outage");
+    expect(await readOutage(db)).toEqual({ reason: "llm_auth", setAt: 2000, alerted: false });
+    expect(await clearOutage(db)).toBe(true);
+    expect(await readOutage(db, "voice_outage")).toEqual({ reason: "stt_quota", setAt: 1000, alerted: true });
+    expect(await clearOutage(db, "voice_outage")).toBe(true);
+    expect(await readOutage(db, "voice_outage")).toBeNull();
+  });
 });

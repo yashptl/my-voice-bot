@@ -1,11 +1,12 @@
 import type { Env } from "./env";
 import type { Log } from "./conversation-state";
 import { refund, spend, utcDay, voiceUsedUp } from "./ledger";
-import { markOutageAlerted, readOutage, setOutage } from "./outage-flag";
+import { markOutageAlerted, readOutage, setOutage, type FlagName } from "./outage-flag";
 
 /**
  * What an alert email is about: `outage` the provider failing for good (the assistant rests),
- * `answer_failed` an answer a visitor or the canary saw fail, `voice_failed` speech that broke,
+ * `voice_outage` Deepgram refusing the key or saying the credit is used up (voice rests, text
+ * carries on), `answer_failed` an answer a visitor or the canary saw fail, `voice_failed` speech that broke,
  * `slow` a slow canary, `resting` the day's turns used up, `misconfigured` missing config,
  * `voice_resting` the day's listening seconds or spoken characters used up, `visitors_blocked`
  * Turnstile itself failing so every visitor is refused, and `weekly` the weekly summary (counts
@@ -13,6 +14,7 @@ import { markOutageAlerted, readOutage, setOutage } from "./outage-flag";
  */
 export type AlertKind =
   | "outage"
+  | "voice_outage"
   | "answer_failed"
   | "voice_failed"
   | "slow"
@@ -109,23 +111,29 @@ async function sendClaimed(
 }
 
 /**
- * Sets the outage flag (keeping an earlier reason) and, unless this outage's email already went
- * out, raises the "outage" alert; "sent" or "already" marks the flag alerted, "failed" or "unsent"
- * leaves it for the next call. If the flag cannot be read or written, the alert is raised anyway.
- * Never throws.
+ * Sets the outage flag `name` (keeping an earlier reason) and, unless this outage's email already
+ * went out, raises the alert of the same name ("outage", or "voice_outage" for voice only); "sent"
+ * or "already" marks the flag alerted, "failed" or "unsent" leaves it for the next call. If the flag
+ * cannot be read or written, the alert is raised anyway. Never throws.
  */
-export async function reportOutage(env: Env, reason: string, log: Log, now: number = Date.now()): Promise<void> {
+export async function reportOutage(
+  env: Env,
+  reason: string,
+  log: Log,
+  now: number = Date.now(),
+  name: FlagName = "outage",
+): Promise<void> {
   let flag: { reason: string; alerted: boolean } | null = null;
   try {
-    await setOutage(env.DB, reason, now);
-    flag = await readOutage(env.DB);
+    await setOutage(env.DB, reason, now, name);
+    flag = await readOutage(env.DB, name);
   } catch (err) {
-    log("error", `outage flag failed: ${message(err)}`);
+    log("error", `${name} flag failed: ${message(err)}`);
   }
   if (flag?.alerted) return;
-  const result = await raiseAlert(env, "outage", flag?.reason ?? reason, log, now);
+  const result = await raiseAlert(env, name, flag?.reason ?? reason, log, now);
   if (flag && (result === "sent" || result === "already")) {
-    await markOutageAlerted(env.DB, now).catch((err: unknown) => log("error", `outage flag failed: ${message(err)}`));
+    await markOutageAlerted(env.DB, now, name).catch((err: unknown) => log("error", `${name} flag failed: ${message(err)}`));
   }
 }
 

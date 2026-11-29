@@ -13,6 +13,7 @@ describe("voice wire strings", () => {
       turnLimit: "turn limit",
       audioLimit: "audio limit",
       speechRecognitionFailed: "speech recognition failed",
+      reconnect: "reconnect",
     });
   });
 });

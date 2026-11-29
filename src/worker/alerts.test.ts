@@ -109,10 +109,11 @@ describe("raiseAlert", () => {
     expect(h.sent).toEqual([]);
   });
 
-  it("covers the nine kinds", async () => {
+  it("covers the ten kinds", async () => {
     const h = setup();
     const kinds: AlertKind[] = [
       "outage",
+      "voice_outage",
       "answer_failed",
       "voice_failed",
       "slow",
@@ -183,6 +184,25 @@ describe("reportOutage", () => {
     await reportOutage(h.env, "ledger unavailable", h.log, NOW);
     expect(h.sent).toHaveLength(1);
     expect(h.sent[0]?.text).toContain("ledger unavailable");
+  });
+});
+
+describe("reportOutage for voice only", () => {
+  it("sets the voice outage flag, not the assistant's, and sends one voice_outage email naming the reason", async () => {
+    const h = setup();
+    await reportOutage(h.env, "stt_auth", h.log, NOW, "voice_outage");
+    await reportOutage(h.env, "stt_auth", h.log, NOW + 60_000, "voice_outage");
+    expect(h.sent.map((m) => m.subject)).toEqual(["Assistant alert: voice_outage"]);
+    expect(h.sent[0]?.text).toContain("stt_auth");
+    expect(await readOutage(h.db, "voice_outage")).toMatchObject({ reason: "stt_auth", alerted: true });
+    expect(await readOutage(h.db)).toBeNull();
+  });
+
+  it("is not silenced by an outage email sent the same day", async () => {
+    const h = setup();
+    await reportOutage(h.env, "llm_quota", h.log, NOW);
+    await reportOutage(h.env, "stt_quota", h.log, NOW + 60_000, "voice_outage");
+    expect(h.sent.map((m) => m.subject)).toEqual(["Assistant alert: outage", "Assistant alert: voice_outage"]);
   });
 });
 

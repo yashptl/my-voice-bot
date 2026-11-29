@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { LlmError, type LlmErrorKind } from "../ports/llm";
-import { OUTAGE_ERRORS, turnFailure } from "./turn-failure";
+import { SttError, type SttErrorKind } from "../ports/stt";
+import { OUTAGE_ERRORS, sttFailure, turnFailure, VOICE_OUTAGE_ERRORS } from "./turn-failure";
 
 describe("turnFailure", () => {
   it.each([
@@ -55,5 +56,28 @@ describe("turnFailure", () => {
 
   it("OUTAGE_ERRORS names the records that rest the assistant", () => {
     expect([...OUTAGE_ERRORS].sort()).toEqual(["llm_auth", "llm_quota"]);
+  });
+});
+
+describe("sttFailure", () => {
+  it.each([
+    ["auth", "stt_auth"],
+    ["quota", "stt_quota"],
+  ] as const)("Deepgram's %s refusal will not fix itself, so it rests voice", (kind, failure) => {
+    expect(sttFailure(new SttError(kind, "no"))).toBe(failure);
+    expect(VOICE_OUTAGE_ERRORS.has(failure)).toBe(true);
+  });
+
+  it.each<SttErrorKind>(["rate_limit", "unavailable", "bad_request", "network"])("%s is an ordinary speech failure", (kind) => {
+    expect(sttFailure(new SttError(kind, "no"))).toBe("stt_failed");
+  });
+
+  it("anything that is not an SttError is stt_failed", () => {
+    expect(sttFailure(new Error("boom"))).toBe("stt_failed");
+  });
+
+  it("VOICE_OUTAGE_ERRORS names the speech failures that rest voice, apart from the model's", () => {
+    expect([...VOICE_OUTAGE_ERRORS].sort()).toEqual(["stt_auth", "stt_quota"]);
+    expect([...VOICE_OUTAGE_ERRORS].some((e) => OUTAGE_ERRORS.has(e))).toBe(false);
   });
 });

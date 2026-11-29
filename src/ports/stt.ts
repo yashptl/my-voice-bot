@@ -13,6 +13,25 @@ export interface SttSession {
   close(): void;
 }
 
+/**
+ * Why speech recognition failed to open. `auth` (the key is refused) and `quota` (the credit is used
+ * up) will not fix themselves; the rest may pass on a retry.
+ */
+export type SttErrorKind = "auth" | "quota" | "rate_limit" | "unavailable" | "bad_request" | "network";
+
+export class SttError extends Error {
+  readonly kind: SttErrorKind;
+  /** The HTTP status of a refused upgrade. */
+  readonly status?: number;
+
+  constructor(kind: SttErrorKind, message: string, options: { status?: number; cause?: unknown } = {}) {
+    super(message, { cause: options.cause });
+    this.name = "SttError";
+    this.kind = kind;
+    this.status = options.status;
+  }
+}
+
 export interface SttOpenOptions {
   keyterms: string[];
   onEvent(e: SttEvent): void;

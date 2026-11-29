@@ -1,6 +1,8 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { VOICE_FORMAT } from "../../src/protocol/audio";
-import { pcmToWav } from "./wav";
+import { pcmToWav, wavToPcm } from "./wav";
 
 const ascii = (bytes: Uint8Array, at: number) => String.fromCharCode(...bytes.subarray(at, at + 4));
 
@@ -36,5 +38,37 @@ describe("pcmToWav", () => {
   it("uses the format's sample rate", () => {
     const mic = pcmToWav(new Uint8Array(2), { encoding: "pcm_s16le", sampleRate: 16000, channels: 1 });
     expect(new DataView(mic.buffer).getUint32(24, true)).toBe(16000);
+  });
+});
+
+describe("wavToPcm", () => {
+  const MIC = { encoding: "pcm_s16le", sampleRate: 16000, channels: 1 } as const;
+
+  it("reads back what pcmToWav wrote", () => {
+    const pcm = new Uint8Array([1, 2, 3, 4]);
+    expect(wavToPcm(pcmToWav(pcm, MIC))).toEqual({ pcm, format: MIC });
+  });
+
+  it("skips chunks before data, such as the padding chunk macOS afconvert writes", () => {
+    const plain = pcmToWav(new Uint8Array([9, 8]), MIC);
+    const extra = new Uint8Array([..."FLLR"].map((c) => c.charCodeAt(0)).concat([3, 0, 0, 0, 0, 0, 0, 0])); // odd size, padded
+    const wav = new Uint8Array([...plain.subarray(0, 36), ...extra, ...plain.subarray(36)]);
+    expect([...wavToPcm(wav).pcm]).toEqual([9, 8]);
+  });
+
+  it("reads the repo's test question fixture as 16 kHz mono", () => {
+    const { pcm, format } = wavToPcm(new Uint8Array(readFileSync(resolve(import.meta.dirname, "../../playground/fixtures/q1.wav"))));
+    expect(format).toEqual(MIC);
+    expect(pcm.byteLength).toBeGreaterThan(16000); // over half a second of speech
+  });
+
+  it("refuses what is not 16-bit PCM WAV", () => {
+    expect(() => wavToPcm(new Uint8Array(8))).toThrow(/RIFF/);
+    const float = pcmToWav(new Uint8Array(2), MIC);
+    new DataView(float.buffer).setUint16(20, 3, true); // IEEE float
+    expect(() => wavToPcm(float)).toThrow(/16-bit PCM/);
+    const stereo = pcmToWav(new Uint8Array(4), MIC);
+    new DataView(stereo.buffer).setUint16(22, 2, true);
+    expect(() => wavToPcm(stereo)).toThrow(/mono/);
   });
 });

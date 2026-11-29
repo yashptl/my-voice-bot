@@ -1,8 +1,10 @@
-import type { SttEvent, SttEventType, SttPort, SttSession } from "../ports/stt";
-import type { SocketLike } from "../ports/websocket";
+import { SttError, type SttErrorKind, type SttEvent, type SttEventType, type SttPort, type SttSession } from "../ports/stt";
+import { UpgradeRefused, type Connect, type SocketLike } from "../ports/websocket";
 import { MIC_FORMAT } from "../protocol/audio";
 
-const MODEL = "@cf/deepgram/flux";
+/** Deepgram's own Flux endpoint and its English model (docs/research/vendor-apis.md). */
+export const FLUX_URL = "wss://api.deepgram.com/v2/listen";
+export const FLUX_MODEL = "flux-general-en";
 
 const EVENTS: Record<string, SttEventType> = {
   Update: "update",
@@ -11,11 +13,6 @@ const EVENTS: Record<string, SttEventType> = {
   TurnResumed: "resumed",
   EndOfTurn: "end",
 };
-
-/** The Workers WebSocket from `env.AI.run(..., { websocket: true })`. */
-type FluxSocket = SocketLike & { accept(): void; binaryType: string };
-type FluxResponse = { status: number; webSocket?: FluxSocket | null; text(): Promise<string> };
-type FluxRun = (model: string, inputs: Record<string, unknown>, options: { websocket: true }) => Promise<unknown>;
 
 const INERT: SttSession = { send() {}, close() {} };
 
@@ -33,7 +30,7 @@ function parseFrame(data: unknown): Frame | null {
   }
 }
 
-/** A turn frame (detected by `event`, as Cloudflare's schema has no `type`), or null for any other shape. */
+/** A turn frame (a `TurnInfo`, recognised by its `event`), or null for any other shape. */
 function toSttEvent(f: Frame): SttEvent | null {
   const type = typeof f.event === "string" ? EVENTS[f.event] : undefined;
   if (!type) return null;
@@ -45,18 +42,42 @@ function toSttEvent(f: Frame): SttEvent | null {
   };
 }
 
+/** What a refused upgrade's status means: 401 and 403 a refused key, 402 no credit left. */
+function kindOf(status: number): SttErrorKind {
+  if (status === 401 || status === 403) return "auth";
+  if (status === 402) return "quota";
+  if (status === 429) return "rate_limit";
+  if (status >= 500) return "unavailable";
+  return "bad_request";
+}
+
+/** Why the connection failed, as an SttError: a refused upgrade by its status, anything else `network`. */
+function openFailure(e: unknown): SttError {
+  if (e instanceof UpgradeRefused) {
+    return new SttError(kindOf(e.status), `Deepgram refused the Flux connection: ${e.message}`, { status: e.status, cause: e });
+  }
+  return new SttError("network", `Flux connection failed: ${asMessage(e)}`, { cause: e });
+}
+
 /**
- * Deepgram Flux on Workers AI (English, linear16 at 16 kHz). Failures, including a refused upgrade
- * (say, 429 AiError 3040), go to `onError` with the HTTP status and body; `open()` then resolves to a
- * session that ignores everything. `onClose` fires only when Flux closes the socket, not after
- * `close()`. Flux fatal-error frames (`type: "Error"`) also go to `onError`; other non-turn frames
- * (Connected, Warning) are ignored.
+ * Deepgram Flux on Deepgram's own API (English, linear16 at 16 kHz), opened with `connect` (a fetch
+ * with an Upgrade header in the Worker; on Workers Free one of the invocation's 50 external
+ * subrequests). Every request carries `mip_opt_out=true`, which keeps it out of Deepgram's Model
+ * Improvement Program (docs/decisions/0002-data-handling.md).
  *
- * `keyterm` is passed as an array, as Cloudflare's own agents SDK does (`agents/voice`
- * WorkersAIFluxSTT); the binding JSON-encodes the inputs.
+ * Failing to connect goes to `onError` as an SttError (a refused upgrade classified by its HTTP
+ * status: 401/403 `auth`, 402 `quota`, 429 `rate_limit`, 5xx `unavailable`); `open()` then resolves
+ * to a session that ignores everything. `onClose` fires only when Flux closes the socket, not after
+ * `close()`, which sends `CloseStream` first. Flux fatal-error frames (`type: "Error"`) also go to
+ * `onError`; other non-turn frames (Connected, Warning, ConfigureSuccess) are ignored.
+ *
+ * Each keyterm is its own `keyterm` parameter (a multi-word term joined with "+"), as Deepgram asks.
  */
 export function createFluxStt(o: {
-  ai: Ai;
+  apiKey: string;
+  connect: Connect;
+  /** Default FLUX_URL. */
+  url?: string;
   /** Default "0.7". */
   eotThreshold?: string;
   /** Default "0.5"; enables EagerEndOfTurn and TurnResumed. */
@@ -64,40 +85,29 @@ export function createFluxStt(o: {
   /** Default "5000". */
   eotTimeoutMs?: string;
 }): SttPort {
-  // Untyped here: the binding's types take `keyterm` as one string, but it accepts an array.
-  const ai = o.ai as unknown as { run: FluxRun };
-
   return {
     id: "flux",
     async open(cb): Promise<SttSession> {
-      const inputs: Record<string, unknown> = {
+      const query = new URLSearchParams({
+        model: FLUX_MODEL,
         encoding: "linear16",
         sample_rate: String(MIC_FORMAT.sampleRate),
         eot_threshold: o.eotThreshold ?? "0.7",
         eager_eot_threshold: o.eagerEotThreshold ?? "0.5",
         eot_timeout_ms: o.eotTimeoutMs ?? "5000",
-        ...(cb.keyterms.length ? { keyterm: [...cb.keyterms] } : {}),
         mip_opt_out: "true",
-      };
+      });
+      for (const term of cb.keyterms) query.append("keyterm", term);
 
-      let resp: FluxResponse;
+      let ws: SocketLike;
       try {
-        resp = (await ai.run(MODEL, inputs, { websocket: true })) as FluxResponse;
+        ws = await o.connect(`${o.url ?? FLUX_URL}?${query}`, { Authorization: `Token ${o.apiKey}` });
       } catch (e) {
-        cb.onError(new Error(`Flux connection failed: ${asMessage(e)}`));
-        return INERT;
-      }
-      const ws = resp.webSocket;
-      if (!ws) {
-        const body = (await resp.text().catch(() => "")).slice(0, 300);
-        cb.onError(new Error(`Flux WebSocket upgrade failed: HTTP ${resp.status}${body ? ` ${body}` : ""}`));
+        cb.onError(openFailure(e));
         return INERT;
       }
 
-      ws.binaryType = "arraybuffer";
-      ws.accept();
       let closed = false;
-
       ws.addEventListener("message", (e: { data?: unknown }) => {
         if (closed) return;
         const f = parseFrame(e?.data);
@@ -130,6 +140,11 @@ export function createFluxStt(o: {
         close() {
           if (closed) return;
           closed = true;
+          try {
+            ws.send(JSON.stringify({ type: "CloseStream" }));
+          } catch {
+            // Already closing.
+          }
           try {
             ws.close(1000, "done");
           } catch {
