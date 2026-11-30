@@ -1261,6 +1261,18 @@ describe("the voice view", () => {
       expect(sessionCalls).toBe(1);
     });
 
+    it("lets the last answer play out when the limit close follows it, then is limit; Stop meanwhile marks what was heard first", async () => {
+      const { s, ws, answer } = await speaking();
+      ws.receive({ type: "turn.end", turnId: "t1", record: RECORD });
+      ws.receive({ type: "error", code: "limit", message: "This conversation has reached its question limit." });
+      ws.serverClose(1008, "turn limit");
+      expect(s.snapshot.limitReached).toBe(true);
+      expect(s.snapshot.voice).toMatchObject({ ended: null, mic: "off", playing: { sentenceId: 0 } });
+      s.interrupt();
+      expect(answer()).toMatchObject({ heardThrough: 0 }); // after turn.end: heard through 0, not stopped
+      expect(s.snapshot.voice).toMatchObject({ state: "off", ended: "limit", playing: null });
+    });
+
     it("is limit after a limit error and its close", async () => {
       const { s, ws } = await voiceReady();
       ws.receive({ type: "error", code: "limit", message: "This conversation has reached its question limit." });
