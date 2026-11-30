@@ -18,8 +18,9 @@ export const VOICE_CLOSE = {
   speechRecognitionFailed: "speech recognition failed",
   /**
    * Code 1000: this socket took its share of answers (or speech-to-text sessions); nothing is wrong.
-   * A new socket on the same session continues the conversation. A client that predates it sees an
-   * unknown reason and treats it as a dropped connection, which also offers to start voice again.
+   * The client opens a new socket on the same session on its own, which continues the conversation
+   * (voice-session.ts), and the visitor notices nothing. A client that predates it sees an unknown
+   * reason and treats it as a dropped connection, which also offers to start voice again.
    */
   reconnect: "reconnect",
 } as const;

@@ -79,9 +79,10 @@ export type VoiceState = "off" | "connecting" | "listening" | "thinking" | "spea
  * "idle": the server closed it after 120 s without audio. "mic_blocked": the mic was refused.
  * "mic_missing": there is no mic, or the page cannot use one. "mic": any other mic or worklet
  * failure. "listening": speech recognition failed. "resting": voice is resting for the day.
- * "limit": this conversation used its questions or audio. "reconnect": nothing is wrong; the
- * connection took its share of answers, and talk() continues the conversation on a new one (the
- * page can offer "tap to keep talking").
+ * "limit": this conversation used its questions or audio. "reconnect": the connection took its
+ * share of answers and opening the next one on its own failed (normally that swap goes unnoticed:
+ * no state change, no `ended`); talk() continues the conversation on a new one (the page can offer
+ * "tap to keep talking").
  */
 export type VoiceEnded =
   | "connect"

@@ -1216,17 +1216,46 @@ describe("the voice view", () => {
       expect(s.snapshot.notice).toBe("Voice disconnected. You can keep typing, or start voice again.");
     });
 
-    it("is reconnect after the server's normal reconnect close, with its own notice, and talk() continues on the same session", async () => {
+    it("stays null across the server's reconnect close: a new socket on the same session takes over unnoticed", async () => {
+      const { s, ws } = await speaking();
+      ws.receive({ type: "turn.end", turnId: "t1", record: RECORD });
+      ws.receive({ type: "state", state: "listening" });
+      const snapshots: AssistantSnapshot[] = [];
+      s.subscribe(() => snapshots.push(s.snapshot));
+      ws.serverClose(1000, "reconnect");
+      for (let i = 0; i < 20; i++) await Promise.resolve(); // the session, then the new socket
+      expect(sockets).toHaveLength(2);
+      expect(sockets[1]!.protocols).toEqual(sockets[0]!.protocols); // the same session token
+      expect(sessionCalls).toBe(1);
+      sockets[1]!.open();
+      sockets[1]!.receive(READY);
+      sockets[1]!.receive({ type: "state", state: "listening" });
+      for (const snap of [...snapshots, s.snapshot]) {
+        expect(snap.voice).toMatchObject({ state: "listening", ended: null, playing: { sentenceId: 0 } });
+      }
+      expect(s.snapshot.notice).toBeNull();
+      const calls = vi.mocked(startMic).mock.calls.length;
+      await s.talk();
+      expect(vi.mocked(startMic).mock.calls.length).toBe(calls + 1);
+      expect(s.snapshot.voice).toMatchObject({ state: "listening", mic: "live", ended: null });
+      const frame = new ArrayBuffer(8);
+      vi.mocked(startMic).mock.calls.at(-1)![0].onFrame(frame);
+      expect(sockets[1]!.sent).toContain(frame);
+    });
+
+    it("is reconnect when the new socket fails, with its own notice, and talk() continues on the same session", async () => {
       const { s, ws } = await voiceReady();
       ws.serverClose(1000, "reconnect");
+      await until(() => sockets.length === 2);
+      sockets[1]!.serverClose(1006, "");
       expect(s.snapshot.voice).toMatchObject({ state: "off", ended: "reconnect" });
       expect(s.snapshot.notice).toBe("Voice paused. Talk again to keep going; the conversation continues.");
       expect(s.snapshot.limitReached).toBe(false);
       const talking = s.talk();
       expect(s.snapshot.voice).toMatchObject({ state: "connecting", ended: null });
-      await until(() => sockets.length === 2);
-      expect(sockets[1]!.protocols).toEqual(sockets[0]!.protocols); // the same session token
-      sockets[1]!.open();
+      await until(() => sockets.length === 3);
+      expect(sockets[2]!.protocols).toEqual(sockets[0]!.protocols); // the same session token
+      sockets[2]!.open();
       await talking;
       expect(s.snapshot.voice).toMatchObject({ state: "listening", mic: "live", ended: null });
       expect(sessionCalls).toBe(1);

@@ -3,12 +3,18 @@ import type { SessionResponse } from "../protocol/chat";
 import type { AssistantMode, ClientMessage, ServerEvent } from "../protocol/events";
 import type { ClientMark } from "../protocol/turn-record";
 import { PROTOCOL_VERSION, WS_SUBPROTOCOL } from "../protocol/version";
+import { VOICE_CLOSE } from "../protocol/voice";
 import { HalfDuplex, type MicState } from "./half-duplex";
 import { startMic, type Mic, type MicSource } from "./mic";
 import { Player } from "./player";
 import { assistantUrls, DEFAULT_BASE_URL } from "./urls";
 
 export type ConnectionStatus = "connecting" | "open" | "closed";
+
+/** How long replacing the socket after the server's `reconnect` close may take before it counts as failed. */
+const RECONNECT_TIMEOUT_MS = 15_000;
+/** Mic frames held while the socket is replaced: 10 s; older ones are dropped. */
+const MAX_HELD_FRAMES = 125;
 
 /** The sentence whose audio is playing. Sentence ids restart each turn, so it carries its turn. */
 export interface NowPlaying {
@@ -51,6 +57,12 @@ export type VoiceSessionEventOf<T extends VoiceSessionEventType> = Extract<Voice
  * Half-duplex: the mic sends zeroed frames while a reply plays and briefly after, stays live for a
  * listening window, then stops until talk(). pauseTalking() lets go of hold-to-talk. Client marks
  * (`at` = Date.now()) go to the server and are emitted as "mark" events.
+ *
+ * The server closes a socket normally with VOICE_CLOSE.reconnect once it took its share of answers
+ * (see voice-loop.ts). The session then opens a new socket on its own, on the same session and so
+ * the same conversation, and emits nothing about it: the reply keeps playing, the mic keeps its
+ * state and its frames wait until the new socket is ready, and talk() works throughout. Only if
+ * that fails is "closed" emitted, with that close's code and reason, once the reply has played.
  */
 export class VoiceSession {
   private readonly listeners = new Map<VoiceSessionEventType, Set<(e: VoiceSessionEvent) => void>>();
@@ -72,6 +84,15 @@ export class VoiceSession {
   private dropAudio = false;
   private nowPlaying: NowPlaying | null = null;
   private speakerMuted = false;
+  /** What connect() was given, for replacing the socket. */
+  private reopen: { getSession: () => Promise<SessionResponse>; url: string } | null = null;
+  /** The current socket sent `ready`: only such a socket's reconnect close is followed. */
+  private ready = false;
+  /** Non-null while the socket is being replaced: the mic frames waiting for the new one. */
+  private held: ArrayBuffer[] | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Replacing the socket failed: reported once the reply has played (or was stopped). */
+  private afterPlayback: (() => void) | null = null;
 
   constructor(private readonly options: VoiceSessionOptions = {}) {}
 
@@ -98,44 +119,103 @@ export class VoiceSession {
     const context = (this.context ??= new AudioContext());
     void context.resume();
     this.setStatus("connecting");
-    const urls = assistantUrls(baseUrl, globalThis.location?.href ?? baseUrl);
+    const url = assistantUrls(baseUrl, globalThis.location?.href ?? baseUrl).voice.href;
 
     let session: SessionResponse;
     try {
-      session = await getSession();
-      if (session.mode !== "voice") throw new Error(`voice is not enabled (mode: ${session.mode})`);
+      session = await voiceSession(getSession);
     } catch (err) {
       if (generation === this.connectGeneration) this.setStatus("closed", { detail: errorMessage(err) });
       throw err;
     }
     if (generation !== this.connectGeneration) return; // close() or another connect() ran meanwhile
+    this.reopen = { getSession, url };
+    this.openSocket(url, session);
+  }
 
-    const ws = (this.options.createWebSocket ?? ((url, protocols) => new WebSocket(url, protocols)))(urls.voice.href, [
-      WS_SUBPROTOCOL,
-      session.token,
-    ]);
+  /**
+   * The voice socket is open, or being replaced after the server's reconnect close; talk() works in
+   * both. False while connecting, after a close, and once replacing it failed.
+   */
+  get open(): boolean {
+    return this.held !== null || this.ws?.readyState === WebSocket.OPEN;
+  }
+
+  private openSocket(url: string, session: SessionResponse): void {
+    const ws = (this.options.createWebSocket ?? ((u, protocols) => new WebSocket(u, protocols)))(url, [WS_SUBPROTOCOL, session.token]);
     ws.binaryType = "arraybuffer";
     this.ws = ws;
+    this.ready = false;
     ws.addEventListener("open", () => {
-      if (this.ws === ws) this.setStatus("open", { mode: session.mode });
+      if (this.ws === ws && this.held === null) this.setStatus("open", { mode: session.mode });
     });
     ws.addEventListener("message", (e: MessageEvent<string | ArrayBuffer>) => {
       if (this.ws === ws) this.onMessage(e.data);
     });
     ws.addEventListener("close", (e) => {
       if (this.ws !== ws) return;
+      const detail = `socket closed (code ${e.code}${e.reason ? `: ${e.reason}` : ""})`;
+      if (e.code === 1000 && e.reason === VOICE_CLOSE.reconnect && this.ready) return void this.replaceSocket();
+      // The new socket never opened, or dropped before it was ready: replacing it failed.
+      if (this.held !== null && e.code === 1006) return this.reconnectFailed(detail);
       this.teardown();
-      this.setStatus("closed", {
-        detail: `socket closed (code ${e.code}${e.reason ? `: ${e.reason}` : ""})`,
-        code: e.code,
-        reason: e.reason,
-      });
+      this.setStatus("closed", { detail, code: e.code, reason: e.reason });
     });
   }
 
-  /** The voice socket is open (not connecting, closing or closed). */
-  get open(): boolean {
-    return this.ws?.readyState === WebSocket.OPEN;
+  /**
+   * After the server's reconnect close: a new socket on the same session (minted anew only if it is
+   * about to expire). The reply plays on and the mic keeps going; its frames are held until `ready`.
+   */
+  private async replaceSocket(): Promise<void> {
+    const generation = this.connectGeneration;
+    this.ws = null;
+    this.ready = false;
+    this.held = [];
+    const reopen = this.reopen;
+    if (!reopen) return this.reconnectFailed("nothing to reconnect to");
+    // The old socket's turn has ended (turn.end came before the close): the server is listening.
+    this.serverBusy = false;
+    this.gate.setServerBusy(false);
+    this.reconnectTimer = setTimeout(() => this.reconnectFailed("timed out"), RECONNECT_TIMEOUT_MS);
+    let session: SessionResponse;
+    try {
+      session = await voiceSession(reopen.getSession);
+    } catch (err) {
+      if (generation === this.connectGeneration) this.reconnectFailed(errorMessage(err));
+      return;
+    }
+    // close(), connect() or the timeout ran meanwhile.
+    if (generation !== this.connectGeneration || this.held === null) return;
+    this.openSocket(reopen.url, session);
+  }
+
+  /** The new socket is ready: the frames held meanwhile go to it, in order. */
+  private reconnected(): void {
+    const held = this.held;
+    if (held === null) return;
+    this.held = null;
+    clearTimeout(this.reconnectTimer);
+    for (const frame of held) this.sendFrame(frame);
+  }
+
+  /**
+   * Replacing the socket failed. Reported as the reconnect close it followed, so the page can offer
+   * to keep talking, but only once the reply has played: what was already received is heard.
+   */
+  private reconnectFailed(detail: string): void {
+    if (this.held === null) return;
+    this.held = null;
+    clearTimeout(this.reconnectTimer);
+    const ws = this.ws;
+    this.ws = null;
+    ws?.close(1000, "client closed");
+    const report = () => {
+      this.teardown();
+      this.setStatus("closed", { detail: `could not reconnect (${detail})`, code: 1000, reason: VOICE_CLOSE.reconnect });
+    };
+    if (this.player?.active) this.afterPlayback = report;
+    else report();
   }
 
   /**
@@ -144,7 +224,7 @@ export class VoiceSession {
    */
   async talk(source: MicSource = "mic"): Promise<void> {
     const context = this.context;
-    if (!context || this.ws?.readyState !== WebSocket.OPEN) throw new Error("not connected");
+    if (!context || !this.open) throw new Error("not connected");
     const workletUrl = this.options.workletUrl;
     if (!workletUrl) throw new Error("workletUrl is required for voice");
     void context.resume();
@@ -236,7 +316,11 @@ export class VoiceSession {
   }
 
   private teardown(): void {
+    this.afterPlayback = null; // before stopPlayer(), which would run it
     this.ws = null;
+    this.ready = false;
+    this.held = null;
+    clearTimeout(this.reconnectTimer);
     this.gate.stop();
     this.stopMic();
     this.stopPlayer();
@@ -259,8 +343,13 @@ export class VoiceSession {
         if (event.protocol !== PROTOCOL_VERSION) {
           return this.shutdown(`server speaks protocol ${event.protocol}, this client ${PROTOCOL_VERSION}`);
         }
-        this.stopPlayer();
-        this.player = this.createPlayer(event.audio);
+        this.ready = true;
+        // A replaced socket keeps the player, and the reply it is playing, unless the format changed.
+        if (!this.player || !sameFormat(this.player.format, event.audio)) {
+          this.stopPlayer();
+          this.player = this.createPlayer(event.audio);
+        }
+        this.reconnected();
         break;
       case "state":
         this.serverBusy = event.state === "thinking" || event.state === "speaking";
@@ -308,6 +397,7 @@ export class VoiceSession {
     player.onIdle(() => {
       this.setNowPlaying(null);
       this.gate.setPlaying(false);
+      this.playbackDone();
     });
     return player;
   }
@@ -316,6 +406,13 @@ export class VoiceSession {
   private stopPlayer(): void {
     this.player?.stop();
     this.setNowPlaying(null);
+    this.playbackDone();
+  }
+
+  private playbackDone(): void {
+    const report = this.afterPlayback;
+    this.afterPlayback = null;
+    report?.();
   }
 
   private setNowPlaying(playing: NowPlaying | null): void {
@@ -347,7 +444,13 @@ export class VoiceSession {
   }
 
   private sendFrame(frame: ArrayBuffer): void {
-    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(frame);
+    const held = this.held;
+    if (held !== null) {
+      if (held.length >= MAX_HELD_FRAMES) held.shift();
+      held.push(frame);
+    } else if (this.ws?.readyState === WebSocket.OPEN) {
+      this.ws.send(frame);
+    }
   }
 
   private setStatus(
@@ -362,6 +465,16 @@ export class VoiceSession {
   private emit(event: VoiceSessionEvent): void {
     for (const fn of this.listeners.get(event.type) ?? []) fn(event);
   }
+}
+
+async function voiceSession(getSession: () => Promise<SessionResponse>): Promise<SessionResponse> {
+  const session = await getSession();
+  if (session.mode !== "voice") throw new Error(`voice is not enabled (mode: ${session.mode})`);
+  return session;
+}
+
+function sameFormat(a: AudioFormat, b: AudioFormat): boolean {
+  return a.encoding === b.encoding && a.sampleRate === b.sampleRate && a.channels === b.channels;
 }
 
 /** Server events come from our own Worker, so only the envelope is checked. */

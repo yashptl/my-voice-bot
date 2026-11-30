@@ -9,10 +9,22 @@ const refused = (url: string, status: number, body = "") =>
 /**
  * Workers: an outbound WebSocket is a `fetch` with `Upgrade: websocket` (https URL), then `accept()`.
  * `binaryType` is set before `accept()` because it defaults to "blob" from compat date 2026-03-17.
- * On Workers Free each call is one of the invocation's 50 external subrequests.
+ * On Workers Free each call is one of the invocation's 50 external subrequests. An upgrade with no
+ * answer within HANDSHAKE_TIMEOUT_MS is aborted (a network error); the timer is cleared once it
+ * answers, so it never touches the open socket.
  */
 export const connectWorker: Connect = async (url, headers) => {
-  const resp = await fetch(url.replace(/^ws(s?):/, "http$1:"), { headers: { Upgrade: "websocket", ...headers } });
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort(new Error(`WebSocket upgrade to ${new URL(url).host} timed out after ${HANDSHAKE_TIMEOUT_MS} ms`)),
+    HANDSHAKE_TIMEOUT_MS,
+  );
+  let resp: Response;
+  try {
+    resp = await fetch(url.replace(/^ws(s?):/, "http$1:"), { headers: { Upgrade: "websocket", ...headers }, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
   const ws = resp.webSocket;
   if (!ws) throw refused(url, resp.status, (await resp.text().catch(() => "")).slice(0, 200));
   ws.binaryType = "arraybuffer";
