@@ -16,6 +16,7 @@ const until = async (cond: () => boolean, ms = 2000) => {
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
   vi.unstubAllGlobals();
+  vi.useRealTimers();
   for (const fn of cleanups.splice(0)) await fn();
 });
 
@@ -42,7 +43,10 @@ describe("connectWorker", () => {
     });
     const socket = await connectWorker("wss://api.minimax.io/ws/v1/t2a_v2", { Authorization: "Bearer k" });
     expect(calls).toEqual([
-      { url: "https://api.minimax.io/ws/v1/t2a_v2", init: { headers: { Upgrade: "websocket", Authorization: "Bearer k" } } },
+      {
+        url: "https://api.minimax.io/ws/v1/t2a_v2",
+        init: { headers: { Upgrade: "websocket", Authorization: "Bearer k" }, signal: expect.any(AbortSignal) },
+      },
     ]);
     expect(log).toEqual(["binaryType=arraybuffer", "accept"]);
     expect(socket).toBe(ws);
@@ -64,6 +68,37 @@ describe("connectWorker", () => {
     expect(err).toBeInstanceOf(UpgradeRefused);
     expect((err as UpgradeRefused).status).toBe(401);
     expect((err as Error).message).toMatch(/api\.minimax\.io.*401.*invalid api key/);
+  });
+
+  it("aborts an upgrade with no answer after 10 s", async () => {
+    vi.useFakeTimers();
+    let signal: AbortSignal | undefined;
+    // Like fetch, it rejects with the signal's reason once aborted, and not before.
+    vi.stubGlobal("fetch", (_url: string, init: RequestInit) => {
+      signal = init.signal ?? undefined;
+      return new Promise((_resolve, reject) => signal?.addEventListener("abort", () => reject(signal?.reason)));
+    });
+    const result = connectWorker("wss://api.minimax.io/ws/v1/t2a_v2", {}).catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(9999);
+    expect(signal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(signal?.aborted).toBe(true);
+    const err = await result;
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toBe("WebSocket upgrade to api.minimax.io timed out after 10000 ms");
+  });
+
+  it("clears the timer once the upgrade answers, so it never aborts the open socket", async () => {
+    vi.useFakeTimers();
+    let signal: AbortSignal | undefined;
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      signal = init.signal ?? undefined;
+      return { status: 101, webSocket: fakeWorkerSocket([]) };
+    });
+    await connectWorker("wss://api.minimax.io/ws/v1/t2a_v2", {});
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(signal?.aborted).toBe(false);
   });
 });
 

@@ -23,14 +23,17 @@ import { sttFailure, turnFailure } from "./turn-failure";
 
 // Workers Free allows 50 external subrequests per invocation, and a voice socket appears to be one
 // invocation for its whole life. An answer makes 2 (the LLM stream and the TTS socket), 3 when the
-// LLM retries, and each Deepgram session 1. Past either limit below the socket closes normally with
-// VOICE_CLOSE.reconnect once no answer is running, and a new socket continues the conversation.
+// LLM retries, and each Deepgram session 1. Once either share below is used, the socket closes
+// normally with VOICE_CLOSE.reconnect as soon as no answer is running, and the client opens a new
+// socket on its own (voice-session.ts), which continues the conversation.
 /** Answers per socket: 15 x 3 = 45 subrequests at most. */
 export const MAX_ANSWERS_PER_SOCKET = 15;
 /**
  * Deepgram sessions per socket: the 5 subrequests left. A session stays open through the muted
  * frames the client sends while an answer plays; Deepgram closes one only after about 60 s without
- * audio (measured with `npm run probe:stt`), so a reopen costs a long pause.
+ * audio (measured with `npm run probe:stt`), so a reopen costs a long pause. When the last one
+ * closes, the socket closes with reconnect right then, while the visitor is quiet, rather than on
+ * the next talk, which would need a sixth.
  */
 export const MAX_STT_SESSIONS = 5;
 /** Frames kept while Flux (re)opens: 10 s of audio; older ones are dropped. */
@@ -182,7 +185,7 @@ const DEEPGRAM_IDLE = /INACTIVE_CLIENT/;
  * Deepgram's idle close and a plain close are info, any other error a warning.
  */
 function sessionEndedLog(session: number, why: string, openForMs: number, idleMs: number | null): Parameters<Log> {
-  const reopens = "it reopens on the next audio frame";
+  const reopens = session < MAX_STT_SESSIONS ? "it reopens on the next audio frame" : "the socket reconnects";
   if (DEEPGRAM_IDLE.test(why)) {
     const quietS = ((idleMs ?? openForMs) / 1000).toFixed(1);
     return ["info", `stt session ${session} closed by Deepgram after ${quietS} s without audio (its idle close); ${reopens}`];
@@ -213,8 +216,9 @@ function sessionEndedLog(session: number, why: string, openForMs: number, idleMs
  * conversation's limits and history live in the shared ConversationState.
  *
  * One socket takes at most MAX_ANSWERS_PER_SOCKET answers and MAX_STT_SESSIONS Deepgram sessions
- * (Workers Free's subrequest limit). Past either, the running answer finishes, nothing new starts,
- * and the socket closes normally with VOICE_CLOSE.reconnect; a new socket continues the
+ * (Workers Free's subrequest limit). Once the last answer starts, or the last session closes, the
+ * running answer finishes, nothing new starts, and the socket sends `listening` and closes normally
+ * with VOICE_CLOSE.reconnect; the client opens a new socket on its own, which continues the
  * conversation. When the conversation has no questions left, the turn-limit close is sent instead.
  *
  * Voice has daily ceilings of its own (`ledger`). Mic audio is reserved AUDIO_BLOCK_SECONDS at a
@@ -470,14 +474,16 @@ export class VoiceLoop {
   }
 
   /**
-   * Closes normally with `reconnect`, so the client can offer to keep talking on a new socket. When
-   * the conversation has no questions left, the turn-limit close wins: a new socket could not ask.
+   * Says `listening` (the turn is over; the next one goes to the new socket) and closes normally with
+   * `reconnect`, so the client continues on a new socket. When the conversation has no questions
+   * left, the turn-limit close wins: a new socket could not ask.
    */
   private reconnect(): void {
     if (this.o.state.turnsLeft === 0) {
       this.send({ type: "error", code: "limit", message: TURN_LIMIT_MESSAGE });
       return this.end(CLOSE_POLICY, VOICE_CLOSE.turnLimit);
     }
+    this.send({ type: "state", state: "listening" });
     this.o.log?.(
       "info",
       `closing the voice socket with reconnect: ${this.answers} of ${MAX_ANSWERS_PER_SOCKET} answers, ${this.sttOpens} of ${MAX_STT_SESSIONS} speech recognition sessions`,
@@ -490,13 +496,14 @@ export class VoiceLoop {
    * open ends the conversation (or rests voice, see sttFailed). Once open, a session that errors or
    * closes is only dropped and the next frame opens a new one: Deepgram closes a session after about
    * 60 s without audio, and the half-duplex client does go quiet between questions. Nothing opens
-   * once the socket is about to rest or reconnect; past MAX_STT_SESSIONS the socket reconnects.
+   * once the socket is about to rest or reconnect. The last of MAX_STT_SESSIONS closing reconnects
+   * the socket (in `lost`), so nothing asks for a sixth; the check below only keeps it that way.
    */
   private openStt(): Promise<void> {
     if (this.resting || this.reconnecting) return Promise.resolve();
     this.opening ??= (async () => {
       if (this.sttOpens >= MAX_STT_SESSIONS) {
-        // The socket closes, so `opening` staying set does not matter.
+        // Not reached today (see above). The socket closes, so `opening` staying set does not matter.
         return this.reconnectAfterAnswer();
       }
       const number = ++this.sttOpens;
@@ -511,6 +518,8 @@ export class VoiceLoop {
         this.o.log?.(...sessionEndedLog(number, why, openForMs, idleMs));
         this.dropStt();
         this.send({ type: "stt", status: "closed", session: number, openForMs, idleMs });
+        // The next talk would need a session this socket cannot open: reconnect now, while it is quiet.
+        if (this.sttOpens >= MAX_STT_SESSIONS) this.reconnectAfterAnswer();
       };
       try {
         const session = await this.o.stt.open({

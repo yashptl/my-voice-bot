@@ -438,7 +438,242 @@ describe("VoiceSession.setSpeakerMuted", () => {
     session.setSpeakerMuted(false);
     expect(contexts[0]!.gains[0]!.gain.value).toBe(1);
     session.setSpeakerMuted(true);
-    ws.receive(READY); // a new player keeps the setting
+    ws.receive({ ...READY, audio: { ...VOICE_FORMAT, sampleRate: 16000 } }); // another format: a new player, which keeps the setting
+    expect(contexts[0]!.gains).toHaveLength(2);
     expect(contexts[0]!.gains[1]!.gain.value).toBe(0);
+  });
+});
+
+describe("VoiceSession reconnect", () => {
+  /** Lets the promises in flight settle: getSession, then the new socket. */
+  async function settle() {
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+  }
+
+  /** A ready socket whose reply has its first chunk queued (fake timers from here on). */
+  async function replying() {
+    vi.useFakeTimers();
+    const { session, events } = makeSession();
+    const ws = await connected(session);
+    ws.receive(READY);
+    ws.receive({ type: "turn.start", turnId: "t1", question: "q" });
+    ws.receive({ type: "state", state: "speaking" });
+    ws.receive(audio(0));
+    return { session, events, ws };
+  }
+
+  /** The onFrame the last talk() handed the mic. */
+  const lastOnFrame = () => vi.mocked(startMic).mock.calls.at(-1)![0].onFrame;
+  /** A distinct mic frame, told apart by its first byte. */
+  const frame = (n: number) => new Uint8Array([n]).buffer;
+  const firstBytes = (ws: FakeWebSocket) => ws.sent.map((d) => new Uint8Array(d as ArrayBuffer)[0]);
+  const closedEvents = (events: VoiceSessionEvent[]) => events.filter((e) => e.type === "connection" && e.status === "closed");
+
+  it("keeps the reply playing across the server's reconnect close, says nothing, and opens a new socket on the same session", async () => {
+    const { session, events, ws } = await replying();
+    ws.receive({ type: "state", state: "listening" });
+    vi.advanceTimersByTime(80);
+    expect(events.filter((e) => e.type === "playing")).toEqual([{ type: "playing", playing: { turnId: "t1", sentenceId: 0 } }]);
+    const stop = vi.spyOn(contexts[0]!.sources[0]!, "stop");
+    const before = events.length;
+    ws.serverClose(1000, "reconnect");
+    expect(session.open).toBe(true);
+    await settle();
+    expect(sockets).toHaveLength(2);
+    expect(sockets[1]!.url).toBe(ws.url);
+    expect(sockets[1]!.protocols).toEqual([WS_SUBPROTOCOL, "c1.s1"]);
+    sockets[1]!.open();
+    expect(session.open).toBe(true);
+    expect(events.slice(before)).toEqual([]);
+    expect(stop).not.toHaveBeenCalled();
+    expect(session.readLevels(new Float32Array(1))).toBe("voice");
+  });
+
+  it("holds the mic's frames during the swap and sends them, in order, once the new socket is ready", async () => {
+    const { session } = makeSession();
+    const ws = await connected(session);
+    ws.receive(READY);
+    await session.talk();
+    const onFrame = lastOnFrame();
+    ws.serverClose(1000, "reconnect");
+    onFrame(frame(0));
+    await settle();
+    const next = sockets[1]!;
+    onFrame(frame(1));
+    next.open();
+    onFrame(frame(2));
+    expect(next.sent).toEqual([]);
+    expect(ws.sent).toEqual([]);
+    next.receive(READY);
+    expect(firstBytes(next)).toEqual([0, 1, 2]);
+    onFrame(frame(3));
+    expect(firstBytes(next)).toEqual([0, 1, 2, 3]);
+  });
+
+  it("holds at most 125 frames, dropping the oldest", async () => {
+    const { session } = makeSession();
+    const ws = await connected(session);
+    ws.receive(READY);
+    await session.talk();
+    const onFrame = lastOnFrame();
+    ws.serverClose(1000, "reconnect");
+    for (let i = 0; i < 130; i++) onFrame(frame(i));
+    await settle();
+    sockets[1]!.open();
+    sockets[1]!.receive(READY);
+    expect(firstBytes(sockets[1]!)).toEqual(Array.from({ length: 125 }, (_, i) => i + 5));
+  });
+
+  it("talk() works during the swap and starts the mic", async () => {
+    const { session, events } = makeSession();
+    const ws = await connected(session);
+    ws.receive(READY);
+    ws.serverClose(1000, "reconnect");
+    const calls = vi.mocked(startMic).mock.calls.length;
+    await expect(session.talk()).resolves.toBeUndefined();
+    expect(vi.mocked(startMic).mock.calls.length).toBe(calls + 1);
+    expect(events).toContainEqual({ type: "mic", state: "live" });
+  });
+
+  it("keeps the player when the new socket's audio format is the same, and makes a new one when it is not", async () => {
+    const { session } = makeSession();
+    const ws = await connected(session);
+    ws.receive(READY);
+    expect(contexts[0]!.gains).toHaveLength(1);
+    ws.serverClose(1000, "reconnect");
+    await settle();
+    sockets[1]!.open();
+    sockets[1]!.receive(READY);
+    expect(contexts[0]!.gains).toHaveLength(1);
+    sockets[1]!.serverClose(1000, "reconnect"); // a replaced socket is replaced in turn
+    await settle();
+    sockets[2]!.open();
+    sockets[2]!.receive({ ...READY, audio: { ...VOICE_FORMAT, sampleRate: 16000 } });
+    expect(contexts[0]!.gains).toHaveLength(2);
+  });
+
+  it("reports a new socket that drops before ready as the reconnect close, once the reply has played", async () => {
+    const { session, events, ws } = await replying();
+    ws.serverClose(1000, "reconnect");
+    await settle();
+    sockets[1]!.serverClose(1006, "");
+    expect(closedEvents(events)).toEqual([]);
+    expect(session.open).toBe(false);
+    contexts[0]!.sources[0]!.end();
+    expect(closedEvents(events)).toEqual([
+      { type: "connection", status: "closed", code: 1000, reason: "reconnect", detail: expect.stringContaining("could not reconnect") },
+    ]);
+    session.interrupt();
+    expect(closedEvents(events)).toHaveLength(1);
+  });
+
+  it("reports a failed swap at once when nothing is playing", async () => {
+    const { session, events } = makeSession();
+    const ws = await connected(session);
+    ws.receive(READY);
+    ws.serverClose(1000, "reconnect");
+    await settle();
+    sockets[1]!.serverClose(1006, "");
+    expect(closedEvents(events)).toEqual([
+      { type: "connection", status: "closed", code: 1000, reason: "reconnect", detail: "could not reconnect (socket closed (code 1006))" },
+    ]);
+  });
+
+  it("reports a failed swap when interrupt() stops the reply it was waiting for", async () => {
+    const { session, events, ws } = await replying();
+    ws.serverClose(1000, "reconnect");
+    await settle();
+    sockets[1]!.serverClose(1006, "");
+    expect(closedEvents(events)).toEqual([]);
+    session.interrupt();
+    expect(closedEvents(events)).toEqual([expect.objectContaining({ code: 1000, reason: "reconnect" })]);
+  });
+
+  it("gives up when the new socket is not ready within 15 s, and closes it", async () => {
+    vi.useFakeTimers();
+    const { session, events } = makeSession();
+    const ws = await connected(session);
+    ws.receive(READY);
+    ws.serverClose(1000, "reconnect");
+    await settle();
+    sockets[1]!.open();
+    vi.advanceTimersByTime(14_999);
+    expect(closedEvents(events)).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(closedEvents(events)).toEqual([
+      { type: "connection", status: "closed", code: 1000, reason: "reconnect", detail: "could not reconnect (timed out)" },
+    ]);
+    expect(sockets[1]!.closedWith).toEqual({ code: 1000, reason: "client closed" });
+    sockets[1]!.receive(READY); // too late
+    expect(session.open).toBe(false);
+  });
+
+  it("gives up when getSession fails, without a new socket", async () => {
+    const { session, events } = makeSession();
+    let calls = 0;
+    await session.connect(async () => {
+      if (++calls > 1) throw new Error("mint failed");
+      return SESSION;
+    }, BASE);
+    sockets[0]!.open();
+    sockets[0]!.receive(READY);
+    sockets[0]!.serverClose(1000, "reconnect");
+    await settle();
+    expect(calls).toBe(2);
+    expect(sockets).toHaveLength(1);
+    expect(closedEvents(events)).toEqual([
+      { type: "connection", status: "closed", code: 1000, reason: "reconnect", detail: "could not reconnect (mint failed)" },
+    ]);
+  });
+
+  it("treats a reconnect close from a socket that never sent ready as an ordinary close", async () => {
+    const { session, events } = makeSession();
+    const ws = await connected(session);
+    ws.serverClose(1000, "reconnect");
+    await settle();
+    expect(sockets).toHaveLength(1);
+    expect(session.open).toBe(false);
+    expect(events.at(-1)).toEqual({
+      type: "connection",
+      status: "closed",
+      detail: "socket closed (code 1000: reconnect)",
+      code: 1000,
+      reason: "reconnect",
+    });
+  });
+
+  it("close() during the swap cancels it: no new socket, and nothing reported after", async () => {
+    vi.useFakeTimers();
+    const { session, events } = makeSession();
+    let release!: (s: SessionResponse) => void;
+    let calls = 0;
+    await session.connect(() => (++calls === 1 ? Promise.resolve(SESSION) : new Promise((r) => (release = r))), BASE);
+    sockets[0]!.open();
+    sockets[0]!.receive(READY);
+    sockets[0]!.serverClose(1000, "reconnect");
+    await settle();
+    expect(calls).toBe(2);
+    session.close();
+    const after = events.length;
+    release(SESSION);
+    await settle();
+    vi.advanceTimersByTime(15_000);
+    expect(sockets).toHaveLength(1);
+    expect(events.length).toBe(after);
+    expect(session.open).toBe(false);
+  });
+
+  it("passes through any other close of the new socket before ready, with its own code and reason", async () => {
+    const { session, events } = makeSession();
+    const ws = await connected(session);
+    ws.receive(READY);
+    ws.serverClose(1000, "reconnect");
+    await settle();
+    sockets[1]!.open();
+    sockets[1]!.serverClose(1008, "turn limit");
+    expect(closedEvents(events)).toEqual([
+      { type: "connection", status: "closed", detail: "socket closed (code 1008: turn limit)", code: 1008, reason: "turn limit" },
+    ]);
+    expect(session.open).toBe(false);
   });
 });

@@ -361,22 +361,34 @@ describe("VoiceLoop start", () => {
     expect(of(h.out, "stt")).toEqual([{ type: "stt", status: "closed", session: 1, openForMs: 5000, idleMs: null }]);
   });
 
-  it(`opens at most ${MAX_STT_SESSIONS} Deepgram sessions per socket, then closes normally with reconnect, not an error`, async () => {
+  it(`opens at most ${MAX_STT_SESSIONS} Deepgram sessions per socket: the last one closing closes normally with reconnect at once, not an error`, async () => {
     expect(MAX_STT_SESSIONS).toBe(5);
     const h = setup();
     await h.loop.start();
-    for (let i = 0; i < 10; i++) {
+    for (let i = 1; i < MAX_STT_SESSIONS; i++) {
       h.stt.drop();
       h.loop.onAudio(new ArrayBuffer(2560));
       await vi.advanceTimersByTimeAsync(100);
     }
     expect(h.stt.opens).toBe(5);
-    expect(of(h.out, "error")).toEqual([]);
+    expect(h.closes).toEqual([]);
+    h.stt.drop(); // no frame needed: the next talk would need a sixth
     expect(h.closes).toEqual([{ code: 1000, reason: "reconnect" }]);
+    expect(h.stt.opens).toBe(5);
+    expect(of(h.out, "error")).toEqual([]);
+    expect(kinds(h.out).slice(-2)).toEqual(["stt", "state:listening"]);
+    expect(of(h.out, "stt").at(-1)).toMatchObject({ status: "closed", session: 5 });
+    expect(h.logs.filter((l) => l.includes("stt session 4 "))).toEqual([expect.stringMatching(/; it reopens on the next audio frame$/)]);
+    expect(h.logs.filter((l) => l.includes("stt session 5 "))).toEqual([expect.stringMatching(/; the socket reconnects$/)]);
     expect(h.voiceFailures).toEqual([]);
+    // A frame that raced the close opens nothing.
+    h.loop.onAudio(new ArrayBuffer(2560));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(h.stt.opens).toBe(5);
+    expect(h.closes).toHaveLength(1);
   });
 
-  it("past the session limit with an answer running, lets it finish before closing with reconnect", async () => {
+  it("when the last session closes during an answer, lets it finish, then says listening and closes with reconnect", async () => {
     const h = setup({ tokenMs: 20 });
     await h.loop.start();
     for (let i = 1; i < MAX_STT_SESSIONS; i++) {
@@ -387,14 +399,18 @@ describe("VoiceLoop start", () => {
     await ask(h, QUESTION);
     await vi.advanceTimersByTimeAsync(40);
     h.stt.drop();
+    expect(h.closes).toEqual([]);
     h.loop.onAudio(new ArrayBuffer(2560)); // would open a 6th
     await vi.advanceTimersByTimeAsync(0);
+    expect(h.stt.opens).toBe(5);
     expect(h.closes).toEqual([]);
     await vi.runAllTimersAsync();
     expect(records(h.out)).toHaveLength(1);
     expect(records(h.out)[0]?.interrupted).toBe(false);
-    expect(kinds(h.out).at(-1)).toBe("turn.end");
+    // Nothing is sent after the close, so listening came before it.
+    expect(kinds(h.out).slice(-2)).toEqual(["turn.end", "state:listening"]);
     expect(h.closes).toEqual([{ code: 1000, reason: "reconnect" }]);
+    expect(h.stt.opens).toBe(5);
   });
 });
 
@@ -950,7 +966,8 @@ describe("VoiceLoop answers per socket", () => {
     await answer(h, 1, 14);
     expect(records(h.out)).toHaveLength(15);
     expect(records(h.out).every((r) => !r.interrupted && r.error === null)).toBe(true);
-    expect(kinds(h.out).at(-1)).toBe("turn.end"); // whole, then closed: no error, no listening
+    // Whole, then listening (the next turn goes to the new socket), then closed: no error.
+    expect(kinds(h.out).slice(-2)).toEqual(["turn.end", "state:listening"]);
     expect(of(h.out, "error")).toEqual([]);
     expect(h.closes).toEqual([{ code: 1000, reason: "reconnect" }]);
     expect(h.stt.closed).toBe(true);
@@ -995,6 +1012,20 @@ describe("VoiceLoop answers per socket", () => {
     await vi.runAllTimersAsync();
     expect(records(h.out).map((r) => r.interrupted).slice(-2)).toEqual([true, false]);
     expect(h.closes).toEqual([{ code: 1000, reason: "reconnect" }]);
+  });
+
+  it("says listening right before the reconnect close, but not before the turn-limit close", async () => {
+    const afterLastAnswer = (h: H) => kinds(h.out).slice(kinds(h.out).lastIndexOf("turn.end") + 1);
+    const reconnecting = setup();
+    await reconnecting.loop.start();
+    await answer(reconnecting, 15);
+    expect(afterLastAnswer(reconnecting)).toEqual(["state:listening"]);
+    expect(reconnecting.closes).toEqual([{ code: 1000, reason: "reconnect" }]);
+    const limited = setup({ maxTurns: 15 });
+    await limited.loop.start();
+    await answer(limited, 15);
+    expect(afterLastAnswer(limited)).toEqual(["error:limit"]);
+    expect(limited.closes).toEqual([{ code: 1008, reason: "turn limit" }]);
   });
 
   it("closes with the turn limit instead when the conversation has no questions left", async () => {

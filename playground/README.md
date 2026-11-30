@@ -53,5 +53,6 @@ The voice spike from Phase 0. It unmounts when you switch to Text, so no mic or 
 behind it. Recorded test questions live in `fixtures/` (see [fixtures/README.md](fixtures/README.md)).
 Voice under `npm run dev` needs `DEEPGRAM_API_KEY` in `.dev.vars`, because speech-to-text runs on
 Deepgram's own API even locally (and bills that account's credit). Without it the session starts in
-text. After a connection's share of answers (15) the server closes it with the reason `reconnect`;
-the status line says so, and Connect continues the same conversation.
+text. After a connection's share of answers (15) the server closes it with the reason `reconnect`,
+and the client opens a new one on its own: the reply keeps playing and nothing changes on screen.
+Only if that fails does the status line say voice paused, and Connect continues the same conversation.

@@ -53,7 +53,10 @@ export function VoiceSpike() {
   const [sourceKey, setSourceKey] = useState("mic");
   const [chosenFile, setChosenFile] = useState<File | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  /** The session the last Connect used: after a `reconnect` close, Connect continues its conversation. */
+  /**
+   * The session the last Connect used. The session asks for it again when it replaces the socket
+   * after a `reconnect` close, and after a failed replacement Connect continues its conversation.
+   */
   const lastSession = useRef<SessionResponse | null>(null);
 
   useEffect(() => {
@@ -150,11 +153,12 @@ export function VoiceSpike() {
     setProblem(null);
     setProviders(null);
     const baseUrl = `${window.location.origin}/assistant`;
+    // A fresh Connect starts a new conversation; after a failed replacement it continues the last one.
+    let mine = paused ? lastSession.current : null;
     const getSession = async () => {
-      const last = lastSession.current;
-      if (paused && last && last.expiresAt - Date.now() > 60_000) return last;
-      lastSession.current = await startSession({ baseUrl, turnstile: await getTurnstileToken(TEST_SITE_KEY) });
-      return lastSession.current;
+      if (mine && mine.expiresAt - Date.now() > 60_000) return mine;
+      mine = lastSession.current = await startSession({ baseUrl, turnstile: await getTurnstileToken(TEST_SITE_KEY) });
+      return mine;
     };
     session.connect(getSession, baseUrl).catch((err: unknown) => setProblem(message(err)));
   };

@@ -60,7 +60,7 @@ export class Player {
 
   constructor(
     private readonly ctx: PlaybackContext,
-    private readonly format: AudioFormat,
+    readonly format: AudioFormat,
   ) {
     this.gain = ctx.createGain();
     const analyser = ctx.createAnalyser();
