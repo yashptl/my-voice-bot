@@ -676,4 +676,57 @@ describe("VoiceSession reconnect", () => {
     ]);
     expect(session.open).toBe(false);
   });
+
+  it("lets the reply play out after any other server close: the mic stops at once, closed comes after", async () => {
+    const { session, events, ws } = await replying();
+    await session.talk();
+    ws.receive({ type: "turn.start", turnId: "t2", question: "q2" });
+    ws.receive(audio(0));
+    const stop = vi.spyOn(contexts[0]!.sources.at(-1)!, "stop");
+    ws.serverClose(1008, "turn limit");
+    expect(events.filter((e) => e.type === "mic").at(-1)).toEqual({ type: "mic", state: "off" });
+    expect(closedEvents(events)).toEqual([]);
+    expect(session.open).toBe(false);
+    expect(stop).not.toHaveBeenCalled();
+    contexts[0]!.sources.at(-1)!.end();
+    expect(closedEvents(events)).toEqual([
+      { type: "connection", status: "closed", detail: "socket closed (code 1008: turn limit)", code: 1008, reason: "turn limit" },
+    ]);
+  });
+
+  it("reports a close of the new socket before ready with its own code, once the reply has played", async () => {
+    const { events, ws } = await replying();
+    ws.serverClose(1000, "reconnect");
+    await settle();
+    sockets[1]!.open();
+    sockets[1]!.serverClose(1011, "speech recognition failed");
+    expect(closedEvents(events)).toEqual([]);
+    contexts[0]!.sources[0]!.end();
+    expect(closedEvents(events)).toEqual([expect.objectContaining({ code: 1011, reason: "speech recognition failed" })]);
+  });
+
+  it("stopping a reply whose close is waiting tells the page what was cut off before that voice ended", async () => {
+    const { session, events, ws } = await replying();
+    vi.advanceTimersByTime(80);
+    ws.serverClose(1008, "turn limit");
+    const before = events.length;
+    session.interrupt();
+    const after = events.slice(before).filter((e) => e.type === "interrupt" || e.type === "connection");
+    expect(after).toEqual([
+      { type: "interrupt", turnId: "t1", lastHeardSentenceId: 0 },
+      expect.objectContaining({ type: "connection", status: "closed", code: 1008, reason: "turn limit" }),
+    ]);
+  });
+
+  it("sends no interrupt or mark to the new socket before it is ready: they are about the old socket's turn", async () => {
+    const { session, ws } = await replying();
+    ws.serverClose(1000, "reconnect");
+    await settle();
+    const next = sockets[1]!;
+    next.open();
+    session.interrupt();
+    expect(next.sentJson).toEqual([]);
+    next.receive(READY);
+    expect(next.sentJson).toEqual([]);
+  });
 });

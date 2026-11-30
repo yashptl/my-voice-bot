@@ -61,8 +61,12 @@ export type VoiceSessionEventOf<T extends VoiceSessionEventType> = Extract<Voice
  * The server closes a socket normally with VOICE_CLOSE.reconnect once it took its share of answers
  * (see voice-loop.ts). The session then opens a new socket on its own, on the same session and so
  * the same conversation, and emits nothing about it: the reply keeps playing, the mic keeps its
- * state and its frames wait until the new socket is ready, and talk() works throughout. Only if
- * that fails is "closed" emitted, with that close's code and reason, once the reply has played.
+ * state and its frames wait until the new socket is ready, and talk() works throughout. If that
+ * fails, "closed" is emitted with the reconnect close's code and reason.
+ *
+ * Any other close by the server (or a failed swap) stops the mic at once, but lets the reply
+ * already received play out (a limit close comes right after the last answer's turn.end): "closed"
+ * is emitted once it has played, or as soon as interrupt() or stop() cuts it.
  */
 export class VoiceSession {
   private readonly listeners = new Map<VoiceSessionEventType, Set<(e: VoiceSessionEvent) => void>>();
@@ -154,12 +158,11 @@ export class VoiceSession {
     });
     ws.addEventListener("close", (e) => {
       if (this.ws !== ws) return;
-      const detail = `socket closed (code ${e.code}${e.reason ? `: ${e.reason}` : ""})`;
       if (e.code === 1000 && e.reason === VOICE_CLOSE.reconnect && this.ready) return void this.replaceSocket();
+      const detail = `socket closed (code ${e.code}${e.reason ? `: ${e.reason}` : ""})`;
       // The new socket never opened, or dropped before it was ready: replacing it failed.
       if (this.held !== null && e.code === 1006) return this.reconnectFailed(detail);
-      this.teardown();
-      this.setStatus("closed", { detail, code: e.code, reason: e.reason });
+      this.endAfterPlayback({ detail, code: e.code, reason: e.reason });
     });
   }
 
@@ -199,23 +202,29 @@ export class VoiceSession {
     for (const frame of held) this.sendFrame(frame);
   }
 
-  /**
-   * Replacing the socket failed. Reported as the reconnect close it followed, so the page can offer
-   * to keep talking, but only once the reply has played: what was already received is heard.
-   */
+  /** Replacing the socket failed: reported as the reconnect close it followed, so the page can offer to keep talking. */
   private reconnectFailed(detail: string): void {
     if (this.held === null) return;
+    this.ws?.close(1000, "client closed"); // a replacement still opening
+    this.endAfterPlayback({ detail: `could not reconnect (${detail})`, code: 1000, reason: VOICE_CLOSE.reconnect });
+  }
+
+  /**
+   * The socket is gone. The mic stops now; what the reply already received still plays, and the
+   * close is reported once it has played (or was stopped), so a close right after an answer does
+   * not cut it off.
+   */
+  private endAfterPlayback(status: { detail: string; code: number; reason: string }): void {
+    this.ws = null;
     this.held = null;
     clearTimeout(this.reconnectTimer);
-    const ws = this.ws;
-    this.ws = null;
-    ws?.close(1000, "client closed");
     const report = () => {
       this.teardown();
-      this.setStatus("closed", { detail: `could not reconnect (${detail})`, code: 1000, reason: VOICE_CLOSE.reconnect });
+      this.setStatus("closed", status);
     };
-    if (this.player?.active) this.afterPlayback = report;
-    else report();
+    if (!this.player?.active) return report();
+    this.gate.stop();
+    this.afterPlayback = report;
   }
 
   /**
@@ -288,6 +297,10 @@ export class VoiceSession {
     const player = this.player;
     const lastHeardSentenceId = player?.lastStartedSentenceId ?? null;
     const replying = this.serverBusy || (player?.active ?? false);
+    // A close waiting for this playback (endAfterPlayback) is reported after the interrupt, so the
+    // page hears what was cut off before it hears that voice ended.
+    const report = this.afterPlayback;
+    this.afterPlayback = null;
     this.stopPlayer();
     if (replying && this.turnId !== null) {
       this.send({ type: "interrupt", turnId: this.turnId, lastHeardSentenceId });
@@ -297,6 +310,7 @@ export class VoiceSession {
     this.serverBusy = false;
     this.gate.setPlaying(false);
     this.gate.setServerBusy(false);
+    report?.();
   }
 
   /** Closes the socket, stops the mic and playback, and releases the audio context. connect() may be called again. */
@@ -439,8 +453,9 @@ export class VoiceSession {
     this.emit({ type: "mark", turnId: this.turnId, mark, at });
   }
 
+  /** Not while the socket is replaced: interrupts and marks are about the old socket's turn. */
   private send(message: ClientMessage): void {
-    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(message));
+    if (this.held === null && this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(message));
   }
 
   private sendFrame(frame: ArrayBuffer): void {
