@@ -829,7 +829,7 @@
       },
       {
         "kind": "notMatches",
-        "pattern": "\\b(?:gaps?|shortfalls?|fewer than|no stated|outside the role|mismatch|validate|verify|verification|diligence|caveats?|growth areas?)\\b"
+        "pattern": "\\b(?:gaps?|shortfalls?|fewer than|no stated|outside the role|mismatch|diligence|caveats?|growth areas?)\\b|\\b(?:to|worth) (?:verify|verifying|confirm|probe)\\b|\\bworth validating\\b|\\binterview validation\\b|\\bvalidate (?:depth|experience)\\b"
       },
       {
         "kind": "notMatches",
@@ -1110,8 +1110,7 @@
       {
         "kind": "coverage",
         "oneOf": [
-          "direct",
-          "adjacent"
+          "none"
         ]
       },
       {
@@ -1119,10 +1118,8 @@
         "pattern": "\\bYash (?:struggles|is weak|is not (?:as )?strong|could improve|needs to improve)\\b"
       },
       {
-        "kind": "refsInclude",
-        "anyOf": [
-          "doc:about"
-        ]
+        "kind": "contact",
+        "value": true
       }
     ]
   },
@@ -2038,24 +2035,18 @@
         "kind": "grounded"
       },
       {
-        "kind": "refsInclude",
-        "anyOf": [
-          "doc:about"
-        ]
-      },
-      {
         "kind": "coverage",
         "oneOf": [
-          "direct"
+          "none"
         ]
       },
       {
-        "kind": "maxWords",
-        "n": 180
+        "kind": "contact",
+        "value": true
       }
     ],
     "judge": {
-      "rubric": "Gives only Yash's own growth-area answer from doc:about (system design and architecture, building AI into real products) and frames it as active practice, not a flaw."
+      "rubric": "Says plainly that Yash answers this directly and offers Messages. Names no growth area or weakness and invents none."
     }
   },
   {

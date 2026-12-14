@@ -17,9 +17,6 @@ A past manager singled out Yash's strong sense of ownership of the code. Yash tr
 ### The work and team that bring out Yash's best
 Yash does the best work on hard problems that need optimizing: making a system faster, smarter or simpler, and making its parts work well together. With AI now writing more of the routine code, Yash believes an engineer's job is to find the crux of the problem and solve that. Yash works best in a close team where people help each other when someone is stuck and get along well.
 
-### Growth area, in Yash's own words
-Yash is deepening system design and architecture, and the craft of building AI into real products. University gave Yash strong theory in reinforcement learning and neural networks, much of it aimed at research. Yash wanted to apply it hands-on in everyday software, chose Magenta Connect for that, and builds projects like this assistant to keep practicing.
-
 ### Outside work
 Yash plays football and padel, played basketball seriously for years, and enjoys chess, dancing, travel and time with friends. In 2026 Yash earned a paragliding license that allows solo flights.
 
