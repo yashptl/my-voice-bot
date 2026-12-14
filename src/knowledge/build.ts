@@ -94,6 +94,8 @@ export function buildBundle(content: Content, docs: Doc[]): Bundle {
         `Summary: ${r.summary}`,
         "Highlights:",
         ...r.highlights.map((h) => `- ${h}`),
+        // The Ask question is site UI, not a fact, so it stays out.
+        ...(r.details ?? []).flatMap((d) => [`What Yash built, ${d.title}: ${d.teaser}`, ...d.points.map((p) => `- ${p}`)]),
         ...citeAll("Skills", skillRefs(r.skills)),
       ],
     })),

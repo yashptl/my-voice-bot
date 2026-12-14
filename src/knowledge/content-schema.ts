@@ -38,6 +38,10 @@ export const RoleSchema = z.strictObject({
   period: Text,
   summary: Text,
   highlights: z.array(Text),
+  /** The site's "What I built" rows. `ask` is the question its Ask button sends to the assistant. */
+  details: z
+    .array(z.strictObject({ title: Text, teaser: Text, points: z.array(Text), ask: Text }))
+    .optional(),
   skills: z.array(Id),
 });
 

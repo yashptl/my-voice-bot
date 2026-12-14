@@ -72,7 +72,7 @@
   {
     "id": "fieldops",
     "question": "What did Yash build for field sales teams?",
-    "refs": ["project:fieldops"],
+    "refs": ["role:magenta"],
     "good": "At Magenta Connect, Yash built a field operations platform: a schema-driven form engine that non-technical admins can configure, hierarchical RBAC with action-level permissions, and Google Maps tracking on refactored FastAPI services. Sales reporting went fully digital, and managers see field operations as they happen.",
     "planted": {
       "type": "citation_mismatch",

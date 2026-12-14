@@ -157,6 +157,16 @@ describe("buildBundle", () => {
     expect(refs).toEqual([...refs].sort());
   });
 
+  it("renders a role's details without the site's Ask question", () => {
+    const content = fixture();
+    content.roles[0]!.details = [
+      { title: "Field app", teaser: "Forms and maps.", points: ["Built a form engine."], ask: "How did Yash build it?" },
+    ];
+    const role = section(buildBundle(ContentSchema.parse(content), docs).text, `role:${content.roles[0]!.id}`);
+    expect(role).toContain("What Yash built, Field app: Forms and maps.\n- Built a form engine.");
+    expect(role).not.toContain("How did Yash build it?");
+  });
+
   it("renders skills as ref lines, with or without a note", () => {
     const skills = section(buildBundle(fixture(), docs).text, "doc:skills");
     expect(skills).toContain("- skill:react — React (Frontend): Led the frontend overhaul at Magenta Connect.\n");
