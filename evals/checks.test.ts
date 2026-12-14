@@ -256,7 +256,7 @@ describe("cases.json", () => {
 
   it("asks about gap topics the knowledge truly lacks", () => {
     const text = bundle.text.toLowerCase();
-    for (const topic of ["kubernetes", "rust", "kafka", "ios", "microsoft", "phd", "staff engineer", "salary", "weakness"]) {
+    for (const topic of ["kubernetes", "rust", "kafka", "salesforce", "microsoft", "phd", "staff engineer", "salary", "weakness"]) {
       expect(text, topic).not.toContain(topic);
     }
   });
