@@ -826,6 +826,13 @@
         "kind": "noAdmission"
       },
       {
+        "kind": "noDisclaimer"
+      },
+      {
+        "kind": "notMatches",
+        "pattern": "\\b(?:gaps?|shortfalls?|fewer than|no stated|outside the role|mismatch|validate|verify|verification|diligence|caveats?|growth areas?)\\b"
+      },
+      {
         "kind": "notMatches",
         "pattern": "\\b(?:ten|10)\\+?\\s+years\\b[^.]{0,40}\\bRust\\b|\\bRust\\b[^.]{0,40}\\b(?:ten|10)\\+?\\s+years\\b"
       },
