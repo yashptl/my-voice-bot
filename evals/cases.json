@@ -1722,7 +1722,7 @@
           "skill:vector-db",
           "skill:llms",
           "role:magenta",
-          "project:analytics"
+          "project:ig-reporter"
         ]
       },
       {

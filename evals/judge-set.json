@@ -62,7 +62,7 @@
   {
     "id": "analytics",
     "question": "What is the AI analytics platform?",
-    "refs": ["project:analytics"],
+    "refs": ["project:ig-reporter"],
     "good": "The AI analytics platform is an independent project: Instagram analytics you can talk to. Yash re-engineered the original university dashboard into a SaaS platform with Module Federation, so the analytics engine deploys on its own, and an LLM agent uses retrieval over a vector database to answer questions about the data and turn them into marketing strategies.",
     "planted": {
       "type": "citation_mismatch",

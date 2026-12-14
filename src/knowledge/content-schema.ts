@@ -28,6 +28,11 @@ export const ProfileSchema = z.strictObject({
 
 export const DomainSchema = z.strictObject({ id: Id, label: Text, summary: Text });
 
+/** A "What I built" row, shared by roles and projects. `ask` is the question its Ask button sends. */
+export const DetailSchema = z.strictObject({ title: Text, teaser: Text, points: z.array(Text), ask: Text });
+
+export type Detail = z.infer<typeof DetailSchema>;
+
 export const RoleSchema = z.strictObject({
   id: Id,
   company: Text,
@@ -38,10 +43,7 @@ export const RoleSchema = z.strictObject({
   period: Text,
   summary: Text,
   highlights: z.array(Text),
-  /** The site's "What I built" rows. `ask` is the question its Ask button sends to the assistant. */
-  details: z
-    .array(z.strictObject({ title: Text, teaser: Text, points: z.array(Text), ask: Text }))
-    .optional(),
+  details: z.array(DetailSchema).optional(),
   skills: z.array(Id),
 });
 
@@ -49,12 +51,12 @@ export const ProjectSchema = z.strictObject({
   id: Id,
   name: Text,
   kind: Text,
-  year: Text.optional(),
+  year: Text,
+  status: z.enum(["live", "building", "experiment"]),
   summary: Text,
-  problem: Text,
-  approach: Text,
-  result: Text,
-  /** Free-text technology names, not skill ids. */
+  highlights: z.array(Text).min(1).max(4),
+  details: z.array(DetailSchema),
+  /** Free-text technology names, not skill ids. The site's href is left out: links go nowhere near the bundle. */
   stack: z.array(Text),
 });
 
