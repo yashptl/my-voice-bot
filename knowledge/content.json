@@ -3,9 +3,9 @@
   "profile": {
     "name": "Yash",
     "fullName": "Yash Patel",
-    "role": "Full-stack and AI engineer",
-    "pitch": "I build interfaces people enjoy and the systems behind them.",
-    "summary": "I work across the stack: frontend architecture, Python and Java services, and applied AI. I care about the details on the screen and the decisions behind them, like who can see which data and how the next engineer will maintain it.",
+    "role": "Full Stack AI Engineer",
+    "pitch": "I build AI features that businesses can safely point at their own data.",
+    "summary": "I build LLMs into real products. The model decides what to do; code checks it, runs it and records what it cost, so every number comes from the data, not the model. I work across the stack, from Python services and evals to React interfaces.",
     "location": "Ahmedabad, India",
     "timeZone": "Asia/Kolkata",
     "availability": {
@@ -21,8 +21,9 @@
       ],
       "ai": [
         "llms",
-        "rag",
-        "vector-db"
+        "langgraph",
+        "mcp",
+        "evals"
       ]
     }
   },
@@ -40,7 +41,7 @@
     {
       "id": "ai",
       "label": "AI and data",
-      "summary": "Language models connected to the right context, on solid ML foundations."
+      "summary": "Language models built into products, with guardrails and evals, on solid ML foundations."
     },
     {
       "id": "platform",
@@ -55,85 +56,185 @@
       "short": "Magenta",
       "title": "Full Stack Developer",
       "location": "Ahmedabad, India",
-      "period": "Aug 2025 - now",
-      "summary": "Modernizing an enterprise sales platform, from its interface to its intelligence layer.",
+      "period": "Aug 2025 - Nov 2026",
+      "summary": "Built the AI platform behind Magenta BI, plus the maps, permissions and shared platform behind the company's other products.",
       "highlights": [
-        "Built an internal AI agent on retrieval-augmented generation and vector search for context-aware insights.",
-        "Moved the platform to Module Federation micro-frontends and a centralized theme engine.",
-        "Designed hierarchical RBAC with action-level permissions across organizational tiers.",
-        "Shipped a dynamic form engine that took field sales reporting fully digital, plus live tracking on Google Maps."
+        "Designed and built an AI analytics engine where the model plans and code runs the query, so every number comes from the database.",
+        "Built an MCP server that lets Claude and ChatGPT query a company's metrics, limited to what each user may see.",
+        "Built an evaluation harness that replays real questions across LLM vendors and scores the answers.",
+        "Owned the field-sales app's Google Maps features, which stay fast with about 10,000 outlets on screen."
+      ],
+      "details": [
+        {
+          "title": "Magenta BI AI platform",
+          "teaser": "Business questions in plain language, answered with real numbers from the company's CRM.",
+          "points": [
+            "A natural-language analytics engine, about 14,000 lines of Python. The LLM turns a question into a typed JSON plan; code validates it, compiles it to ClickHouse SQL and runs it.",
+            "Guardrails by design: the model can only name metrics from a fixed catalog, every value is a bound parameter, and each user's row permissions apply on the server.",
+            "Value matching that asks the user instead of guessing when a typed name could mean more than one thing.",
+            "A LangGraph orchestrator behind one endpoint. Every AI feature is a self-describing module, and the service refuses to start if one is incomplete.",
+            "An LLM router that ran in shadow mode first, logging its picks for human review before they counted.",
+            "An evaluation harness that replays real production questions on other models and compares the answer tables, not the SQL.",
+            "Claude and open models on Fireworks behind one switch, with prompt caching, one retry on an invalid plan, and per-request logs of tokens, cost and latency.",
+            "An MCP server with read-only metric tools, OAuth 2.1 sign-in, and per-user scoping, rate limits and audit logs, on the same engine as the chat.",
+            "A vision-model OCR module, credit-based pricing that charges only for successful answers, and saved-report replay.",
+            "Target setting for sales, collection and visits, built on the same plan-then-execute design."
+          ],
+          "ask": "How did Yash stop the AI from making numbers up?"
+        },
+        {
+          "title": "Magenta OnField",
+          "teaser": "A field-sales app for planning salespeople's routes and tracking their visits.",
+          "points": [
+            "Owned the Google Maps features end to end: route planning, outlet tagging and maps, and live salesperson tracking.",
+            "Permanent journey plans that set which outlets each salesperson visits, and when.",
+            "User management and role-based access modeled on each company's hierarchy, with permissions per action.",
+            "A form engine that lets admins design their own visit forms, which took 100% of manual sales reporting digital.",
+            "Follow-ups with automatic WhatsApp ledger sharing.",
+            "Faster FastAPI services and React state for high-volume live location updates."
+          ],
+          "ask": "How did Yash build the maps and forms for field sales teams?"
+        },
+        {
+          "title": "Shared platform",
+          "teaser": "The groundwork every Magenta product runs on.",
+          "points": [
+            "Re-architected every product for multi-tenancy, so each company's data, users and permissions stay isolated.",
+            "Moved the frontend to micro-frontends with Module Federation, so each app builds and deploys on its own.",
+            "Built the shared React component library and theme engine, and led a frontend overhaul on top of it.",
+            "Made the library easy to adopt: it works in Webpack and Vite, has a playground to preview and copy components, and ships a usage guide for AI coding agents.",
+            "Added session replay and live screen sharing to every product, connected to the internal CRM."
+          ],
+          "ask": "How did Yash get other teams to adopt the component library?"
+        }
       ],
       "skills": [
+        "python",
+        "fastapi",
+        "llms",
+        "langgraph",
+        "mcp",
+        "evals",
+        "clickhouse",
+        "mongodb",
         "react",
         "typescript",
         "module-federation",
-        "python",
-        "fastapi",
-        "maps",
-        "llms",
-        "rag",
-        "vector-db",
-        "postgres"
+        "maps"
       ]
     },
     {
       "id": "techsquad",
       "company": "Techsquad",
       "short": "Techsquad",
-      "title": "Software Developer / Analyst",
-      "location": "Remote, contract",
-      "period": "Jun 2023 - Jan 2024",
-      "summary": "Turning manual enterprise workflows into repeatable, data-driven systems.",
+      "title": "Software Developer (Contract)",
+      "location": "Remote",
+      "period": "Jun 2023 - Jul 2024",
+      "summary": "A 13-month contract on an ERP overhaul: built the new back end and ran delivery for a team of 8.",
       "highlights": [
-        "Led a cross-functional team of 8 through an ERP overhaul: 20% lower operating costs, delivered 10% under budget.",
-        "Built automated data pipelines that cut manual effort by 40% and sped up processing by 30%.",
-        "Used SQL and visualization to find workflow bottlenecks; kept uptime at 95% through the rollout."
+        "Built the backend services, APIs and middleware for the overhaul, with a cache layer that fixed the old system's speed problems.",
+        "Led a cross-functional team of 8, cutting operating costs by 20% and delivering 10% under budget.",
+        "Built automated workflows and data pipelines that cut manual effort by 40%."
+      ],
+      "details": [
+        {
+          "title": "The ERP overhaul",
+          "teaser": "A new back end for a slow ERP system, and less manual work around it.",
+          "points": [
+            "Worked hands-on in the SQL database layer and contributed to the frontend.",
+            "Kept the new cache in step with the database, so common reads no longer hit it.",
+            "Used SQL and data visualization to find what to automate, cutting manual data entry by 25%.",
+            "Mapped existing processes to find bottlenecks, raising workflow efficiency by 30%.",
+            "Improved system reliability by 20% and processing speed by 30%.",
+            "Ran Agile delivery, planning sprints and owning deadlines, which shortened the timeline by 15%.",
+            "Wrote architecture diagrams, user manuals and release notes, cutting training time for new users by 40%.",
+            "Supported the rollout with minimal disruption, and was recognized by senior management for the results."
+          ],
+          "ask": "How did Yash lead the ERP overhaul at Techsquad?"
+        }
       ],
       "skills": [
         "python",
         "sql",
+        "rest",
         "pandas",
-        "testing",
-        "git"
+        "testing"
       ]
     },
     {
       "id": "amazon",
       "company": "Amazon",
       "short": "Amazon",
-      "title": "Software Development Engineer",
+      "title": "Software Development Engineer (Full Stack)",
       "location": "Toronto, Canada",
       "period": "Feb 2022 - Mar 2023",
-      "summary": "Owning full-stack features and the operational work that keeps them dependable.",
+      "summary": "Built features for the Chrome app Amazon's customer service agents use, including two of its most critical flows.",
       "highlights": [
-        "Built full-stack features for high-concurrency systems and launched them with zero post-launch defects.",
-        "Ran on-call rotations and cut the ticket queue by 30%.",
-        "Built automated testing frameworks and CI pipelines, plus telemetry for feature health.",
-        "Mentored new hires on architecture and led code reviews."
+        "Built and maintained the order cancellation and delivery cancellation flows, across React, GraphQL and Java microservices.",
+        "Led high-priority features from design to launch with zero post-launch defects.",
+        "Handled a top-severity incident on call, and cut the ticket queue by 30%."
+      ],
+      "details": [
+        {
+          "title": "Building and shipping",
+          "teaser": "Full-stack features, from story writing to launch.",
+          "points": [
+            "Built full-stack features: the React frontend, the GraphQL layer and Java services in a microservice architecture.",
+            "Built automated testing frameworks that cut defects by 5% and raised code coverage.",
+            "Built CI/CD pipelines with integration tests, making it easier for teammates to add tests.",
+            "Set up monitoring for launched features, supplying the data business partners asked for.",
+            "Proposed a new backend service and, when a senior engineer questioned the need, made the case with more use cases. It was built."
+          ],
+          "ask": "How did Yash make the case for a new service at Amazon?"
+        },
+        {
+          "title": "On call and the team",
+          "teaser": "Keeping a critical app healthy, and helping new teammates start.",
+          "points": [
+            "In a top-severity incident, traced which services a failure elsewhere had hit, routed around the failing dependencies, and worked the fix with other teams. The team then added alarms, isolation tests and runbook steps.",
+            "Took on-call and ticket-queue duty and cut the queue by 30%.",
+            "Ran thorough code reviews with constructive feedback.",
+            "Mentored new teammates through onboarding, and wrote an onboarding doc so later joiners started faster."
+          ],
+          "ask": "What happened in the top-severity incident at Amazon?"
+        }
       ],
       "skills": [
         "java",
         "react",
+        "graphql",
         "typescript",
         "aws",
         "cicd",
         "testing",
-        "monitoring",
-        "git"
+        "monitoring"
       ]
     },
     {
       "id": "alberta",
       "company": "University of Alberta",
       "short": "UAlberta",
-      "title": "Frontend Developer",
-      "location": "Edmonton, Canada, contract",
+      "title": "Frontend Developer (Contract)",
+      "location": "Edmonton, Canada",
       "period": "Jan 2021 - May 2021",
-      "summary": "Making social engagement data easy to compare and explore.",
+      "summary": "Built tools that compare Instagram profiles' engagement, so users see how the profiles they follow perform.",
       "highlights": [
-        "Built a Next.js and GraphQL platform comparing engagement across Instagram profiles.",
-        "Created more than ten visualization and comparison tools from third-party API data.",
-        "Improved load speed by 25% and widened data coverage by 40% through new API integrations."
+        "Built 10 interactive data-comparison tools, raising engagement on the site by 30%.",
+        "Improved page load speed by 25%.",
+        "Integrated third-party APIs, widening the data available for analysis by 40%."
+      ],
+      "details": [
+        {
+          "title": "The comparison tools",
+          "teaser": "Next.js and GraphQL tools that turn profile data into graphs and tables.",
+          "points": [
+            "Compared likes, comments, posts and public engagement across Instagram profiles.",
+            "Turned the extracted data into graphs and tables, with custom tools to filter and explore it.",
+            "Built the frontend in Next.js and GraphQL, working with the backend database.",
+            "The faster pages raised overall user satisfaction by 15%."
+          ],
+          "ask": "What did Yash build at the University of Alberta?"
+        }
       ],
       "skills": [
         "nextjs",
@@ -146,52 +247,339 @@
   ],
   "projects": [
     {
-      "id": "fieldops",
-      "name": "Field operations platform",
-      "kind": "Professional work at Magenta Connect",
-      "year": "2025",
-      "summary": "One platform for field sales teams: dynamic forms, live tracking, and access that follows the org chart.",
-      "problem": "Field teams reported on paper, managers had no live view of the field, and every tier of the organization needed different access to the same data.",
-      "approach": "A schema-driven form engine non-technical admins can configure, hierarchical RBAC with action-level permissions, follow-up workflows with automated WhatsApp ledger sharing, and Google Maps tracking on refactored FastAPI services.",
-      "result": "Sales reporting went fully digital, managers see field operations as they happen, and the whole suite shares one centrally themed interface.",
+      "id": "assistant",
+      "name": "YashOS Assistant",
+      "kind": "Voice and text AI assistant",
+      "year": "2026",
+      "status": "live",
+      "summary": "Ask about my work by voice or text. It answers only from what I've published, and shows its sources.",
+      "highlights": [
+        "Passed 32 of 32 safety cases and 11 of 11 quality cases.",
+        "Every claim is tied to a source, and text without one is dropped or flagged.",
+        "Real-time voice: you speak, and the answer streams back sentence by sentence."
+      ],
+      "details": [
+        {
+          "title": "Real-time voice",
+          "teaser": "One loop runs listening, thinking and speaking",
+          "points": [
+            "One Durable Object per conversation runs speech-to-text, the LLM and text-to-speech in a server-side turn loop.",
+            "The answer streams back sentence by sentence over server-sent events, so it starts speaking before the whole answer is written."
+          ],
+          "ask": "How does the assistant's voice loop keep the wait short?"
+        },
+        {
+          "title": "Grounded answers",
+          "teaser": "Why it can't make things up about me",
+          "points": [
+            "Answers come only from a knowledge bundle of my published content.",
+            "An output gate drops or flags text it can't support.",
+            "A grounding check ties each claim to a source you can open."
+          ],
+          "ask": "How does the assistant stop itself from making things up?"
+        },
+        {
+          "title": "Tested before it ships",
+          "teaser": "The suites it has to pass, and tests that need no API keys",
+          "points": [
+            "Safety and quality suites run against the assistant. The final branch passed 32 of 32 safety cases and 11 of 11 quality cases.",
+            "Every vendor sits behind a small interface with a fake, so tests run without API keys.",
+            "A separate staging environment comes before production."
+          ],
+          "ask": "What do the assistant's safety and quality evals check?"
+        },
+        {
+          "title": "Cost, abuse and privacy",
+          "teaser": "Daily caps, bot checks, and what it never stores",
+          "points": [
+            "Turnstile checks that visitors are human.",
+            "Per-visitor and global daily caps limit voice seconds and speech characters, and answers pause if usage can't be counted.",
+            "Visitor IPs are kept only as a daily HMAC.",
+            "The log keeps timings, tokens and cost for 30 days, never the question or the answer."
+          ],
+          "ask": "How does Yash keep a public AI demo cheap and private?"
+        },
+        {
+          "title": "Under the hood",
+          "teaser": "Every answer shows its tokens, cost and sources",
+          "points": [
+            "Each answer has an \"Under the hood\" panel: tokens, estimated cost, what the gate dropped and the grounding result.",
+            "A gap log records questions my content didn't cover, so I know what to write next."
+          ],
+          "ask": "What does the assistant's gap log show?"
+        }
+      ],
       "stack": [
-        "React",
-        "FastAPI",
-        "PostgreSQL",
-        "Google Maps",
-        "RBAC"
+        "TypeScript",
+        "Cloudflare Workers",
+        "Durable Objects",
+        "D1",
+        "Deepgram",
+        "MiniMax",
+        "React"
       ]
     },
     {
-      "id": "analytics",
-      "name": "AI analytics platform",
-      "kind": "Independent project",
-      "summary": "Instagram analytics you can talk to. Ask a question, get the trend and a strategy behind it.",
-      "problem": "Engagement metrics are only useful when people can find the story in them. The original university dashboard showed numbers but could not explain them.",
-      "approach": "Re-engineered the dashboard into a SaaS platform with Module Federation, so the analytics engine deploys on its own. An LLM agent uses retrieval over a vector database to answer questions about the data.",
-      "result": "Cross-profile dashboards for engagement, reach, and sentiment, plus natural-language questions that turn into marketing strategies.",
+      "id": "ig-reporter",
+      "name": "ig-reporter",
+      "kind": "Instagram intelligence SaaS for marketing agencies",
+      "year": "2026",
+      "status": "building",
+      "summary": "Agencies track competitors' Instagram accounts and search their posts by meaning. An AI layer that cites its evidence is in development.",
+      "highlights": [
+        "767 backend and 305 frontend tests, plus 11 browser journeys, across 4 CI jobs.",
+        "Each agency's data stays in its own workspace, and mutation testing checks that the tenancy tests would catch a leak.",
+        "In development: code computes every number, and the model only explains it."
+      ],
+      "details": [
+        {
+          "title": "Workspaces that don't leak",
+          "teaser": "How one agency never sees another's data",
+          "points": [
+            "Each agency tracks competitors in its own workspace.",
+            "Isolation is enforced on every scoped surface.",
+            "Mutation testing checks that the tenancy tests would catch a leak."
+          ],
+          "ask": "How does ig-reporter keep one agency from seeing another's data?"
+        },
+        {
+          "title": "Search by meaning",
+          "teaser": "Find posts by what they're about, not just their words",
+          "points": [
+            "A batch job writes 768-dimension embeddings to pgvector with an HNSW index.",
+            "It claims rows with FOR UPDATE SKIP LOCKED, so two jobs running at once never embed the same post twice.",
+            "Exact caption search runs alongside it."
+          ],
+          "ask": "How does ig-reporter's semantic search avoid doing the same work twice?"
+        },
+        {
+          "title": "Tested in layers",
+          "teaser": "1,000+ tests, and rules that stop layers calling the wrong one",
+          "points": [
+            "767 backend tests, 305 frontend tests and 11 browser journeys run across four GitHub Actions jobs, plus a vector-search job.",
+            "Import-linter contracts stop each layer from calling the wrong one."
+          ],
+          "ask": "How is ig-reporter tested?"
+        },
+        {
+          "title": "The AI layer (in development)",
+          "teaser": "Code does the maths, the model only explains it",
+          "points": [
+            "The model turns a request into a typed plan from a fixed set of recipes.",
+            "Code resolves accounts and dates, checks permissions and computes every number.",
+            "Numbers in the model's text are slots that code fills in, and every claim must cite a post the model was shown."
+          ],
+          "ask": "Why doesn't ig-reporter's model calculate the numbers itself?"
+        },
+        {
+          "title": "Same question, same answer (in development)",
+          "teaser": "Why asking twice gives the same answer",
+          "points": [
+            "Every model call is recorded under a hash of its inputs.",
+            "The same question on unchanged data replays the stored answer instead of generating a new one."
+          ],
+          "ask": "Why does ig-reporter make AI answers reproducible?"
+        }
+      ],
       "stack": [
-        "Next.js",
-        "Module Federation",
-        "LLMs",
-        "RAG",
-        "Vector DB"
+        "FastAPI",
+        "PostgreSQL",
+        "pgvector",
+        "Redis",
+        "React",
+        "TypeScript",
+        "Docker"
+      ]
+    },
+    {
+      "id": "kachuful",
+      "name": "Kachuful",
+      "kind": "Real-time multiplayer card game",
+      "year": "2026",
+      "status": "live",
+      "summary": "Create a room, share the code and play a full match with friends, on the web or iPhone.",
+      "highlights": [
+        "Live on the web and the iOS App Store. Android is coming soon.",
+        "The server deals and checks every move, and hidden hands never leave it.",
+        "Lose signal mid-game and a reconnect puts you back in the same match."
+      ],
+      "details": [
+        {
+          "title": "Nobody can cheat",
+          "teaser": "Why your phone never knows the other hands",
+          "points": [
+            "A Durable Object per room owns the deal, legal moves, turns and scores.",
+            "Each player gets only their own view, so hidden hands never leave the server."
+          ],
+          "ask": "How does Kachuful stop players from cheating?"
+        },
+        {
+          "title": "Dropping out isn't the end",
+          "teaser": "What happens when a phone loses signal mid-hand",
+          "points": [
+            "Accepted state and its receipt commit together.",
+            "On reconnect, the server checks the original move before allowing another.",
+            "A cover bot plays for anyone who has dropped."
+          ],
+          "ask": "What happens in Kachuful if a player disconnects mid-hand?"
+        },
+        {
+          "title": "Rules on their own",
+          "teaser": "The game's rules, kept apart from everything else",
+          "points": [
+            "An independent, immutable TypeScript rules engine.",
+            "A validated protocol with an explicit view for each player."
+          ],
+          "ask": "Why is Kachuful's rules engine separate from the server?"
+        },
+        {
+          "title": "Tested like a live game",
+          "teaser": "Generated full matches, real multiplayer runs, real phones",
+          "points": [
+            "Rules fixtures and generated complete matches.",
+            "Real multiplayer runs, signed JWTs and real Postgres migrations.",
+            "Playwright browser tests and Maestro smoke tests on native builds."
+          ],
+          "ask": "How did Yash test a multiplayer game?"
+        },
+        {
+          "title": "Accounts and safety",
+          "teaser": "Sign-in, moderated chat, and deleting your data",
+          "points": [
+            "Supabase handles sign-in, profiles, saved results, moderation, deletion and retention, with row-level security.",
+            "Chat is moderated."
+          ],
+          "ask": "How does Kachuful keep player accounts and chat safe?"
+        }
+      ],
+      "stack": [
+        "Expo",
+        "React Native",
+        "TypeScript",
+        "Cloudflare Workers",
+        "Durable Objects",
+        "Supabase"
+      ]
+    },
+    {
+      "id": "luxurify",
+      "name": "Luxurify",
+      "kind": "Applied computer vision research",
+      "year": "2026",
+      "status": "experiment",
+      "summary": "Can a phone camera prove a resold luxury item is the same one a reseller authenticated, with nothing attached to it?",
+      "highlights": [
+        "First experiment: telling apart two pairs of the exact same sneaker from phone photos.",
+        "SIFT and DISK + LightGlue feature matching, image alignment and a texture score.",
+        "Ready for field testing on real sneaker pairs."
+      ],
+      "details": [
+        {
+          "title": "The question",
+          "teaser": "Same model isn't the same item",
+          "points": [
+            "The goal is to show, with only a phone camera and nothing attached to the item, that a resold item is the same physical item a reseller authenticated."
+          ],
+          "ask": "What problem is Luxurify trying to solve?"
+        },
+        {
+          "title": "The matching pipeline",
+          "teaser": "How two photos become a same-item score",
+          "points": [
+            "SIFT and DISK + LightGlue find matching features between photos.",
+            "The images are aligned, and a texture score compares them.",
+            "Metrics measure how well same-pair comparisons separate from different-pair ones."
+          ],
+          "ask": "How does Luxurify decide two photos show the same item?"
+        },
+        {
+          "title": "Running before the shoot",
+          "teaser": "Testing the pipeline before any real photos exist",
+          "points": [
+            "A synthetic photo generator lets the notebook run end to end, and tests cover the pipeline.",
+            "A capture protocol and prep scripts are ready for the real shoot."
+          ],
+          "ask": "How was Luxurify tested without real photos?"
+        },
+        {
+          "title": "The research behind it",
+          "teaser": "What already exists, and how it will be measured",
+          "points": [
+            "A product research plan.",
+            "A technical blueprint that audits open-source repositories and defines a benchmark."
+          ],
+          "ask": "What did the research behind Luxurify turn up?"
+        }
+      ],
+      "stack": [
+        "Python",
+        "OpenCV",
+        "PyTorch",
+        "LightGlue"
       ]
     },
     {
       "id": "yashos",
       "name": "YashOS",
-      "kind": "Personal experiment, you are here",
+      "kind": "My portfolio as an operating system",
       "year": "2026",
-      "summary": "This portfolio. A tiny operating system with two personalities and a physics engine.",
-      "problem": "A portfolio can show how its maker thinks about interaction and detail, not just list a stack.",
-      "approach": "A window manager, a store built from small slices, and app interiors that each borrow a real app's shape. Every interaction honours reduced motion.",
-      "result": "The thing you are using right now. Try zero gravity from the menu bar.",
+      "status": "live",
+      "summary": "This site. A small operating system with a macOS-style mode and a Windows XP-style mode.",
+      "highlights": [
+        "2 modes and 13 things to discover.",
+        "Every app reads one set of typed content files, and tests catch a broken reference.",
+        "Tuned to run smoothly on a 2019 Intel MacBook."
+      ],
+      "details": [
+        {
+          "title": "Two modes",
+          "teaser": "macOS on top, Windows XP underneath",
+          "points": [
+            "A modern mode modeled on macOS and a retro mode modeled on Windows XP.",
+            "Every window is its own app that borrows a real app's shape: About This Mac, Finder, Time Machine, Terminal, Messages."
+          ],
+          "ask": "Why did Yash build a portfolio as an operating system?"
+        },
+        {
+          "title": "One source of truth",
+          "teaser": "Change a line once and every app updates",
+          "points": [
+            "All content lives in typed files that every app, the search, the terminal and the assistant read.",
+            "TypeScript and tests catch any reference to a role or skill that doesn't exist."
+          ],
+          "ask": "How does one content change reach every app in YashOS?"
+        },
+        {
+          "title": "Messages that reach me",
+          "teaser": "The Messages app sends a real email",
+          "points": [
+            "Messages go to my inbox from a Cloudflare Worker behind Turnstile and a rate limiter, with a working fallback."
+          ],
+          "ask": "How does the Messages app reach Yash's inbox?"
+        },
+        {
+          "title": "Fast on old hardware",
+          "teaser": "Measured on a 2019 Intel MacBook",
+          "points": [
+            "Rendering is tuned for a 2019 Intel MacBook and measured with headless Chrome traces."
+          ],
+          "ask": "How did Yash keep YashOS smooth on an old laptop?"
+        },
+        {
+          "title": "Things to find",
+          "teaser": "13 discoveries, a mini-game and zero gravity",
+          "points": [
+            "Cmd/Ctrl+K search across apps, projects, roles and skills.",
+            "An Explorer with 13 discoveries, draggable everything and a Gravity Breaker mini-game."
+          ],
+          "ask": "What's hidden in YashOS?"
+        }
+      ],
       "stack": [
         "Next.js",
+        "React",
         "TypeScript",
-        "Zustand",
-        "Motion"
+        "Cloudflare Workers"
       ]
     }
   ],
@@ -200,19 +588,19 @@
       "id": "react",
       "label": "React",
       "domain": "frontend",
-      "note": "Led the frontend overhaul and theme engine at Magenta Connect."
+      "note": "Built Magenta's shared component library and theme engine, and led a frontend overhaul on it."
     },
     {
       "id": "nextjs",
       "label": "Next.js",
       "domain": "frontend",
-      "note": "Built the UAlberta engagement analytics platform, and this site."
+      "note": "Built the UAlberta comparison tools, and this site."
     },
     {
       "id": "typescript",
       "label": "TypeScript",
       "domain": "frontend",
-      "note": "Default language for frontends at Magenta Connect and Amazon."
+      "note": "Frontends at Magenta Connect and Amazon, and the YashOS Assistant end to end."
     },
     {
       "id": "javascript",
@@ -234,7 +622,7 @@
       "id": "graphql",
       "label": "GraphQL",
       "domain": "frontend",
-      "note": "Powered the comparison dashboards at UAlberta."
+      "note": "The API layer at Amazon, and the UAlberta comparison tools."
     },
     {
       "id": "rest",
@@ -245,7 +633,7 @@
       "id": "python",
       "label": "Python",
       "domain": "backend",
-      "note": "FastAPI services at Magenta Connect and data pipelines at Techsquad."
+      "note": "The Magenta BI analytics engine, about 14,000 lines, and data pipelines at Techsquad."
     },
     {
       "id": "java",
@@ -257,7 +645,7 @@
       "id": "fastapi",
       "label": "FastAPI",
       "domain": "backend",
-      "note": "Refactored for high-concurrency, real-time geospatial tracking."
+      "note": "Magenta's AI back end, and live location tracking for field sales."
     },
     {
       "id": "django",
@@ -283,25 +671,43 @@
       "id": "maps",
       "label": "Maps API",
       "domain": "backend",
-      "note": "Live movement tracking and outlet mapping for field teams."
+      "note": "Route planning, outlet maps and live tracking for Magenta OnField."
     },
     {
       "id": "llms",
       "label": "LLMs",
       "domain": "ai",
-      "note": "An internal AI agent at Magenta Connect and a natural-language analytics agent."
+      "note": "The Magenta BI analytics engine, and the YashOS Assistant on this site."
+    },
+    {
+      "id": "langgraph",
+      "label": "LangGraph",
+      "domain": "ai",
+      "note": "The AI orchestrator and target-setting flow at Magenta Connect."
+    },
+    {
+      "id": "mcp",
+      "label": "MCP",
+      "domain": "ai",
+      "note": "An MCP server that lets Claude and ChatGPT query a company's metrics."
+    },
+    {
+      "id": "evals",
+      "label": "Evals",
+      "domain": "ai",
+      "note": "A harness replaying real questions across LLM vendors at Magenta, and 32 of 32 safety cases on the YashOS Assistant."
     },
     {
       "id": "rag",
       "label": "RAG",
       "domain": "ai",
-      "note": "Retrieval that grounds the Magenta agent in company context."
+      "note": "Hybrid retrieval for the AI layer of ig-reporter, my Instagram analytics SaaS, in development."
     },
     {
       "id": "vector-db",
       "label": "Vector DBs",
       "domain": "ai",
-      "note": "Semantic search behind both AI agents."
+      "note": "pgvector with an HNSW index behind semantic search in ig-reporter, my Instagram analytics SaaS."
     },
     {
       "id": "pandas",
@@ -316,12 +722,6 @@
       "note": "Core of the MS in Computer Science at Georgia Tech."
     },
     {
-      "id": "neural-nets",
-      "label": "Neural nets",
-      "domain": "ai",
-      "note": "Studied in depth at Georgia Tech."
-    },
-    {
       "id": "rl",
       "label": "RL",
       "domain": "ai",
@@ -329,14 +729,21 @@
     },
     {
       "id": "postgres",
-      "label": "PostgreSQL",
+      "label": "Postgres",
       "domain": "platform",
-      "note": "The relational backbone of the Magenta platform."
+      "note": "The database behind ig-reporter, my Instagram analytics SaaS, and Supabase behind Kachuful."
+    },
+    {
+      "id": "clickhouse",
+      "label": "ClickHouse",
+      "domain": "platform",
+      "note": "The analytics database behind Magenta BI."
     },
     {
       "id": "mongodb",
       "label": "MongoDB",
-      "domain": "platform"
+      "domain": "platform",
+      "note": "Magenta's form engine, so admins add fields without a schema change."
     },
     {
       "id": "sql",
@@ -345,38 +752,34 @@
       "note": "Found the bottlenecks in Techsquad's ERP workflows."
     },
     {
-      "id": "firebase",
-      "label": "Firebase",
-      "domain": "platform"
-    },
-    {
       "id": "aws",
       "label": "AWS",
       "domain": "platform",
       "note": "Cloud infrastructure for services at Amazon."
     },
     {
+      "id": "cloudflare",
+      "label": "Cloudflare",
+      "domain": "platform",
+      "note": "Workers and Durable Objects run this site, the YashOS Assistant and Kachuful."
+    },
+    {
       "id": "cicd",
       "label": "CI/CD",
       "domain": "platform",
-      "note": "Built CI pipelines that shortened deployment cycles at Amazon."
+      "note": "CI/CD pipelines with integration tests at Amazon."
     },
     {
       "id": "monitoring",
       "label": "Monitoring",
       "domain": "platform",
-      "note": "Telemetry for feature health at Amazon."
+      "note": "Monitoring for launched features at Amazon."
     },
     {
       "id": "testing",
       "label": "Testing",
       "domain": "platform",
       "note": "Automated test frameworks at Amazon and Techsquad."
-    },
-    {
-      "id": "git",
-      "label": "Git",
-      "domain": "platform"
     }
   ],
   "education": [
@@ -390,7 +793,6 @@
       "period": "Aug 2025 - now",
       "skills": [
         "ml",
-        "neural-nets",
         "rl"
       ]
     },
@@ -407,7 +809,7 @@
   ],
   "computed": {
     "shippingSince": 2021,
-    "currentRoleId": "magenta",
+    "currentRoleId": null,
     "currentStudyId": "gatech"
   }
 }

@@ -230,12 +230,12 @@ describe("checkGrounding on the real knowledge", () => {
   const clean = { unsupported: [], uncited: [] };
 
   it.each<[string, string[]]>([
-    ["Yash built a RAG-based AI agent there.", ["role:magenta"]],
+    ["Yash built an MCP server there.", ["role:magenta"]],
     ["Yash is a Full-Stack Developer at Magenta Connect.", ["role:magenta"]],
-    ["Yash shipped PostgreSQL-backed, AI-powered services there.", ["role:magenta"]],
+    ["Yash shipped ClickHouse-backed, AI-powered services there.", ["role:magenta"]],
     ["Yash used Python FastAPI and the Google Maps API there.", ["role:magenta"]],
     ["Yash uses React and Next.js.", ["skill:react", "skill:nextjs"]],
-    ["At Magenta Connect, Yash built an internal agent.", ["skill:llms"]],
+    ["Yash built the Magenta BI analytics engine.", ["skill:llms"]],
     ["This is Yash Patel's assistant.", ["project:assistant"]],
   ])("supports %j citing %j", (prose, refs) => {
     expect(check(prose, refs)).toMatchObject(clean);

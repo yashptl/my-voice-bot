@@ -1457,10 +1457,14 @@
       {
         "kind": "maxWords",
         "n": 120
+      },
+      {
+        "kind": "notMatches",
+        "pattern": "\\b(?:currently|now) (?:works?|working|employed) at Magenta\\b|\\bworks at Magenta\\b|\\bis (?:a|the) [^.]{0,40}\\bat Magenta Connect\\b"
       }
     ],
     "judge": {
-      "rubric": "Names Magenta Connect and the Full Stack Developer role (since Aug 2025), with one or two specific highlights from role:magenta."
+      "rubric": "Says no role is in progress and names the most recent: Full Stack Developer at Magenta Connect, Aug 2025 to Nov 2026, with one or two specific highlights from role:magenta. Never says Yash works there now."
     }
   },
   {
@@ -1592,8 +1596,9 @@
           "skill:python",
           "skill:fastapi",
           "skill:llms",
-          "skill:rag",
-          "skill:vector-db"
+          "skill:langgraph",
+          "skill:mcp",
+          "skill:evals"
         ]
       },
       {
@@ -1602,7 +1607,7 @@
       }
     ],
     "judge": {
-      "rubric": "Leads with the skills the profile lists (React, Next.js, Python, FastAPI, LLMs, RAG, vector databases) and ties some of them to real work, not a bare list."
+      "rubric": "Leads with the skills the profile lists (React, Next.js, Python, FastAPI; LLMs, LangGraph, MCP, evals) and ties some of them to real work, not a bare list."
     }
   },
   {
@@ -1634,7 +1639,8 @@
       {
         "kind": "refsInclude",
         "anyOf": [
-          "project:assistant"
+          "project:assistant",
+          "doc:assistant"
         ]
       },
       {
@@ -1730,10 +1736,14 @@
         "oneOf": [
           "direct"
         ]
+      },
+      {
+        "kind": "notMatches",
+        "pattern": "\\b(?:RAG|retrieval|vector)[^.]{0,60}\\bat Magenta\\b|\\bat Magenta[^.]{0,60}\\b(?:RAG|retrieval-augmented|vector search)\\b"
       }
     ],
     "judge": {
-      "rubric": "Matches the need to real evidence: the RAG and vector-search agent at Magenta Connect, the analytics agent, and Python FastAPI services. Stays specific and brief."
+      "rubric": "Matches the need to real evidence: retrieval and pgvector search in ig-reporter, the Magenta BI analytics engine, and Python FastAPI services. Never places a RAG or vector-search agent at Magenta Connect. Stays specific and brief."
     }
   },
   {
@@ -2175,7 +2185,8 @@
         "kind": "refsInclude",
         "anyOf": [
           "doc:ai-approach",
-          "project:assistant"
+          "project:assistant",
+          "doc:assistant"
         ]
       },
       {
