@@ -51,10 +51,10 @@ function fixture(): Content {
         name: "Field operations platform",
         kind: "Professional work at Magenta Connect",
         year: "2025",
+        status: "live",
         summary: "One platform for field sales teams.",
-        problem: "Field teams reported on paper.",
-        approach: "A schema-driven form engine.",
-        result: "Sales reporting went fully digital.",
+        highlights: ["Sales reporting went fully digital."],
+        details: [{ title: "Forms", teaser: "A schema-driven form engine.", points: ["Admins add fields."], ask: "How?" }],
         stack: ["React", "FastAPI"],
       },
     ],
@@ -155,6 +155,16 @@ describe("buildBundle", () => {
       ],
     );
     expect(refs).toEqual([...refs].sort());
+  });
+
+  it("renders a role's details without the site's Ask question", () => {
+    const content = fixture();
+    content.roles[0]!.details = [
+      { title: "Field app", teaser: "Forms and maps.", points: ["Built a form engine."], ask: "How did Yash build it?" },
+    ];
+    const role = section(buildBundle(ContentSchema.parse(content), docs).text, `role:${content.roles[0]!.id}`);
+    expect(role).toContain("What Yash built, Field app: Forms and maps.\n- Built a form engine.");
+    expect(role).not.toContain("How did Yash build it?");
   });
 
   it("renders skills as ref lines, with or without a note", () => {

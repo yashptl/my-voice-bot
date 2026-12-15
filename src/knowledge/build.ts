@@ -1,5 +1,5 @@
 import { parseRef } from "../protocol/refs";
-import type { Content } from "./content-schema";
+import type { Content, Detail } from "./content-schema";
 import { parseFrontmatter } from "./frontmatter";
 import type { Bundle } from "./types";
 
@@ -10,6 +10,11 @@ const MAX_KEYTERMS = 40;
 /** Contact goes through Messages, so the bundle never carries an address or a link. */
 const CONTACT = /@|http|linkedin/i;
 const DOC_KEYS = new Set(["ref", "title", "refs"]);
+const STATUS = { live: "Live", building: "In progress", experiment: "Experiment" } as const;
+
+/** The site's "What I built" rows. The Ask question is site UI, not a fact, so it stays out. */
+const detailLines = (details: Detail[]) =>
+  details.flatMap((d) => [`What Yash built, ${d.title}: ${d.teaser}`, ...d.points.map((p) => `- ${p}`)]);
 
 type Section = { ref: string; title: string; header: string[]; lines: string[] };
 
@@ -94,18 +99,19 @@ export function buildBundle(content: Content, docs: Doc[]): Bundle {
         `Summary: ${r.summary}`,
         "Highlights:",
         ...r.highlights.map((h) => `- ${h}`),
+        ...detailLines(r.details ?? []),
         ...citeAll("Skills", skillRefs(r.skills)),
       ],
     })),
     ...content.projects.map((p) => ({
       ref: `project:${p.id}`,
       title: p.name,
-      header: [p.kind, ...(p.year ? [p.year] : [])],
+      header: [p.kind, p.year, STATUS[p.status]],
       lines: [
         `Summary: ${p.summary}`,
-        `Problem: ${p.problem}`,
-        `Approach: ${p.approach}`,
-        `Result: ${p.result}`,
+        "Highlights:",
+        ...p.highlights.map((h) => `- ${h}`),
+        ...detailLines(p.details),
         `Stack: ${p.stack.join(", ")}`,
       ],
     })),
