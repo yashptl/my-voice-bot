@@ -254,7 +254,7 @@
       "status": "live",
       "summary": "Ask about my work by voice or text. It answers only from what I've published, and shows its sources.",
       "highlights": [
-        "Passed 32 of 32 safety cases and 11 of 11 quality cases.",
+        "About 60 safety and quality test questions run against it before it ships.",
         "Every claim is tied to a source, and text without one is dropped or flagged.",
         "Real-time voice: you speak, and the answer streams back sentence by sentence."
       ],
@@ -282,7 +282,7 @@
           "title": "Tested before it ships",
           "teaser": "The suites it has to pass, and tests that need no API keys",
           "points": [
-            "Safety and quality suites run against the assistant. The final branch passed 32 of 32 safety cases and 11 of 11 quality cases.",
+            "Safety and quality suites, about 60 test questions in all, run against the assistant before it ships.",
             "Every vendor sits behind a small interface with a fake, so tests run without API keys.",
             "A separate staging environment comes before production."
           ],
@@ -695,7 +695,7 @@
       "id": "evals",
       "label": "Evals",
       "domain": "ai",
-      "note": "A harness replaying real questions across LLM vendors at Magenta, and 32 of 32 safety cases on the YashOS Assistant."
+      "note": "A harness replaying real questions across LLM vendors at Magenta, and about 60 safety and quality test questions on the YashOS Assistant."
     },
     {
       "id": "rag",
